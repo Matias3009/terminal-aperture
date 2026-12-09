@@ -74,6 +74,7 @@ struct VT {
 
     char title[256];
     int bell;                   /* incremented on BEL */
+    int ai_speaking;            /* set by chatglad through OSC 7770 */
 
     vt_text_hook on_text;
     vt_reply_hook on_reply;

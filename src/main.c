@@ -346,7 +346,7 @@ static void on_text(void *u, uint32_t ch) {
  * the terminal pane. This is done with small wrapper scripts in a temporary
  * folder put first in the PATH of aperture's shell only; nothing on the
  * system is changed and the folder is removed on exit. */
-static const char *SHIM_NAMES[] = { "fastfetch", "neofetch", "aperture-fetch" };
+static const char *SHIM_NAMES[] = { "fastfetch", "neofetch", "aperture-fetch", "chatglad" };
 #define NSHIMS ((int)(sizeof SHIM_NAMES / sizeof *SHIM_NAMES))
 
 static int self_path(const char *argv0, char *out, size_t cap) {
@@ -395,12 +395,32 @@ static void shims_create(const char *argv0) {
     snprintf(A.shim_dir, sizeof A.shim_dir, "%s/aperture-XXXXXX", tmp);
     if (!mkdtemp(A.shim_dir)) { A.shim_dir[0] = 0; return; }
 
-    char script[8400], path[700];
-    int len = snprintf(script, sizeof script,
-                       "#!/bin/sh\n"
-                       "# Written by aperture for this session only.\n"
-                       "exec %s --fetch \"$@\"\n", quoted);
+    /* chatglad lives next to the aperture binary when it was built (make chat) */
+    char chat[4200], chatq[8400];
+    snprintf(chat, sizeof chat, "%s", self);
+    char *slash = strrchr(chat, '/');
+    if (slash) snprintf(slash + 1, sizeof chat - (size_t)(slash + 1 - chat), "chatglad");
+    int have_chat = slash && access(chat, X_OK) == 0;
+    q = 0;
+    chatq[q++] = '\'';
+    for (const char *p = chat; *p && q < sizeof chatq - 6; p++) {
+        if (*p == '\'') { memcpy(chatq + q, "'\\''", 4); q += 4; }
+        else chatq[q++] = *p;
+    }
+    chatq[q++] = '\'';
+    chatq[q] = 0;
+
+    char script[8600], path[700];
     for (int i = 0; i < NSHIMS; i++) {
+        int len;
+        if (!strcmp(SHIM_NAMES[i], "chatglad"))
+            len = have_chat
+                ? snprintf(script, sizeof script, "#!/bin/sh\n# Written by aperture for this session only.\nexec %s \"$@\"\n", chatq)
+                : snprintf(script, sizeof script, "#!/bin/sh\n# Written by aperture for this session only.\n"
+                           "echo \"chatglad is not built. Run 'make chat' in the aperture source folder (downloads a ~1.1 GB model).\" >&2\n"
+                           "exit 1\n");
+        else
+            len = snprintf(script, sizeof script, "#!/bin/sh\n# Written by aperture for this session only.\nexec %s --fetch \"$@\"\n", quoted);
         snprintf(path, sizeof path, "%s/%s", A.shim_dir, SHIM_NAMES[i]);
         int fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0755);
         int ok = fd >= 0 && write(fd, script, (size_t)len) == len;
@@ -744,7 +764,8 @@ static void draw_art(double t) {
         lvl = realloc(lvl, (size_t)cap);
         if (!buf || !lvl) { cap = 0; return; }
     }
-    ArtShape s = t < A.art_until ? A.art_override : log_speaking(&A.log, t) ? ART_EYE : ART_APERTURE;
+    ArtShape s = t < A.art_until ? A.art_override
+               : (log_speaking(&A.log, t) || A.vt->ai_speaking) ? ART_EYE : ART_APERTURE;
     art_set(&A.art, s, t);
     art_render(&A.art, t, rows, cols, buf, lvl);
 

@@ -426,6 +426,7 @@ static void osc_done(VT *vt) {
     char *semi = strchr(vt->osc, ';');
     if (!semi) return;
     int code = atoi(vt->osc);
+    if (code == 7770) { vt->ai_speaking = atoi(semi + 1) != 0; return; }
     if (code == 0 || code == 2) {
         snprintf(vt->title, sizeof vt->title, "%s", semi + 1);
     }

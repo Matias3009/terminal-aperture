@@ -5,4 +5,8 @@
 /* Entry point for `aperture --fetch`. Returns the process exit status. */
 int fetch_main(int argc, char **argv);
 
+/* "Label: value" lines describing this machine (for chatglad's knowledge). */
+#include <stddef.h>
+void fetch_facts(char *out, size_t cap);
+
 #endif

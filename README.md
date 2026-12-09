@@ -85,6 +85,60 @@ still run if you call them by full path (`/usr/bin/fastfetch`). Start
 aperture with `-f` to keep the real ones. `aperture --fetch` also works
 outside aperture.
 
+### chatglad (optional local AI)
+
+```bash
+make chat
+```
+
+This optional target downloads [llama.cpp](https://github.com/ggml-org/llama.cpp)
+(a pinned release) and builds it. It then downloads a small language model
+([Qwen2.5-1.5B-Instruct](https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF),
+Q4_K_M, 1.1 GB, Apache-2.0), checks its SHA-256 and builds `chatglad`. A
+plain `make` does none of this. Building needs `git`, `cmake`, a C++
+compiler and `curl`.
+
+Then start `./aperture` and type `chatglad`. It refuses to run outside aperture.
+
+- Runs entirely on your machine: no network, no server, no account.
+- About 1.1 GB of disk and 1.5–2 GB of RAM while chatting, nothing when closed.
+- Replies stream in character, and the side panel shows the watching eye while the AI talks.
+- `/reset` forgets the conversation, `/exit` or Ctrl+D leaves, Ctrl+C stops a reply.
+
+**What it knows.** A model this small can't be retrained here, so its
+knowledge is given to it as reference text it reads when it wakes up (that's
+the few seconds of "waking up the central core"):
+
+- the Portal games: Aperture Science, GLaDOS, Chell, Wheatley, Cave Johnson, Caroline and the testing elements (`src/knowledge.h`),
+- this computer: live OS, kernel, CPU, memory, disk, uptime and package facts, gathered at start-up,
+- this terminal's keys and commands,
+- a C/C++ support sheet: common crashes, linker and compiler errors, sanitizers, gdb, memory rules, modern C++ habits,
+- anything you write in `~/.config/aperture/knowledge.txt`.
+
+It's a 1.5B model, so expect a sarcastic helper that is right about the basics,
+not an expert. It can mix up lore details or write C++ with bugs, so check any
+code it gives you.
+
+**Other models.** Pass a different GGUF file and its hash to make:
+
+```bash
+# better at C/C++, weaker at chatting (1.1 GB, Apache-2.0)
+make chat MODEL_URL=https://huggingface.co/Qwen/Qwen2.5-Coder-1.5B-Instruct-GGUF/resolve/main/qwen2.5-coder-1.5b-instruct-q4_k_m.gguf \
+          MODEL_SHA256=cc324af070c2ecbfd324a30884d2f951a7ff756aba85cb811a6ec436933bb046
+```
+
+```bash
+# smarter overall, slower: 2.1 GB, about 3 GB of RAM (Qwen research licence: personal, non-commercial use)
+make chat MODEL_URL=https://huggingface.co/Qwen/Qwen2.5-3B-Instruct-GGUF/resolve/main/qwen2.5-3b-instruct-q4_k_m.gguf \
+          MODEL_SHA256=626b4a6678b86442240e33df819e00132d3ba7dddfe1cdc4fbb18e0a9615c62d
+```
+
+To switch models, delete `models/chatglad.gguf` first.
+You can also point `APERTURE_MODEL` at any GGUF file.
+
+`make install-chat` installs `chatglad` and the model under `PREFIX`. `make distclean`
+removes the downloaded llama.cpp and model.
+
 ## Themes
 
 - **amber**: monochrome phosphor. Every program colour is mapped to a shade of amber.
@@ -111,6 +165,8 @@ src/vt.c      terminal state machine and screen model
 src/art.c     procedural ASCII art (iris, eye, hazard, heart)
 src/glados.c  remarks, command/output classification, typed log
 src/fetch.c   the built-in fetch (aperture --fetch)
+src/chatglad.c  the optional local AI chat (make chat)
+src/knowledge.h what chatglad is told before every conversation
 src/main.c    ncurses UI, pty, keyboard, event loop
 ```
 

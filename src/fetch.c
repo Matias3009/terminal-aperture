@@ -318,6 +318,50 @@ static void print_logo_row(const char *row, const unsigned char *lvl, int w) {
     sgr("0");
 }
 
+/* The system fields shared by the fetch and by chatglad's knowledge. */
+static int gather_fields(Line *lines, int n) {
+    Line *l;
+#define FIELD(P, LABEL, ...) do { l = &lines[n]; *l = (Line){ L_FIELD, P, LABEL, "" }; \
+                                  __VA_ARGS__; if (l->value[0]) n++; } while (0)
+    struct utsname un;
+    int have_un = uname(&un) == 0;
+    FIELD(1, "OS", get_os(l->value, VALLEN));
+    FIELD(2, "Kernel", if (have_un) snprintf(l->value, VALLEN, "%s %s", un.sysname, un.release));
+    FIELD(2, "Uptime", fmt_uptime(uptime_seconds(), l->value, VALLEN));
+    FIELD(4, "Packages", get_packages(l->value, VALLEN));
+    FIELD(3, "Shell", { const char *s = getenv("SHELL"); if (s) { const char *b = strrchr(s, '/'); snprintf(l->value, VALLEN, "%s", b ? b + 1 : s); } });
+    FIELD(5, "Terminal", { const char *a = getenv("APERTURE_TERM");
+                           if (a) snprintf(l->value, VALLEN, "aperture %s", a);
+                           else if (getenv("TERM")) snprintf(l->value, VALLEN, "%s", getenv("TERM")); });
+    FIELD(2, "CPU", get_cpu(l->value, VALLEN));
+    FIELD(2, "Memory", get_memory(l->value, VALLEN));
+    FIELD(4, "Disk (/)", get_disk(l->value, VALLEN));
+#undef FIELD
+    return n;
+}
+
+void fetch_facts(char *out, size_t cap) {
+    Line lines[MAXLINES];
+    int n = gather_fields(lines, 0);
+    char host[64] = "unknown";
+    gethostname(host, sizeof host - 1);
+    const char *u = getenv("USER");
+    time_t now = time(NULL);
+    char date[64];
+    strftime(date, sizeof date, "%A %d %B %Y, %H:%M", localtime(&now));
+    size_t o = (size_t)snprintf(out, cap, "Hostname: %s\nUser: %s\nLocal date and time: %s\n",
+                                host, u && *u ? u : "unknown", date);
+    for (int i = 0; i < n && o < cap; i++) {
+        char *v = lines[i].value, *slash = strstr(v, " / "), *paren = strstr(v, " (");
+        if (slash && paren && paren > slash) {        /* "used / total (p%)" spelled out */
+            o += (size_t)snprintf(out + o, cap - o, "%s: %.*s used out of %.*s total,%s\n", lines[i].label,
+                                  (int)(slash - v), v, (int)(paren - slash - 3), slash + 3, paren);
+        } else {
+            o += (size_t)snprintf(out + o, cap - o, "%s: %s\n", lines[i].label, v);
+        }
+    }
+}
+
 int fetch_main(int argc, char **argv) {
     for (int i = 1; i < argc; i++)
         if (!strcmp(argv[i], "--help") || !strcmp(argv[i], "-h")) {
@@ -351,24 +395,11 @@ int fetch_main(int argc, char **argv) {
     int hlen = u8len(l->value);
     lines[n++] = (Line){ L_RULE, hlen, "", "" };
 
-#define FIELD(P, LABEL, ...) do { l = &lines[n]; *l = (Line){ L_FIELD, P, LABEL, "" }; \
-                                  __VA_ARGS__; if (l->value[0]) n++; } while (0)
-    struct utsname un;
-    int have_un = uname(&un) == 0;
-    FIELD(1, "OS", get_os(l->value, VALLEN));
-    FIELD(2, "Kernel", if (have_un) snprintf(l->value, VALLEN, "%s %s", un.sysname, un.release));
-    FIELD(2, "Uptime", fmt_uptime(uptime_seconds(), l->value, VALLEN));
-    FIELD(4, "Packages", get_packages(l->value, VALLEN));
-    FIELD(3, "Shell", { const char *s = getenv("SHELL"); if (s) { const char *b = strrchr(s, '/'); snprintf(l->value, VALLEN, "%s", b ? b + 1 : s); } });
-    FIELD(5, "Terminal", { const char *a = getenv("APERTURE_TERM");
-                           if (a) snprintf(l->value, VALLEN, "aperture %s", a);
-                           else if (getenv("TERM")) snprintf(l->value, VALLEN, "%s", getenv("TERM")); });
-    FIELD(2, "CPU", get_cpu(l->value, VALLEN));
-    FIELD(2, "Memory", get_memory(l->value, VALLEN));
-    FIELD(4, "Disk (/)", get_disk(l->value, VALLEN));
+    n = gather_fields(lines, n);
     srandom((unsigned)time(NULL) ^ (unsigned)getpid());
-    FIELD(6, "Status", snprintf(l->value, VALLEN, "%s", STATUS[random() % (sizeof STATUS / sizeof *STATUS)]));
-#undef FIELD
+    l = &lines[n++];
+    *l = (Line){ L_FIELD, 6, "Status", "" };
+    snprintf(l->value, VALLEN, "%s", STATUS[random() % (sizeof STATUS / sizeof *STATUS)]);
     lines[n++] = (Line){ L_BLOCKS, 7, "", "" };
 
     /* ---- drop the least important lines until they fit the height */
