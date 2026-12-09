@@ -366,9 +366,23 @@ static int self_path(const char *argv0, char *out, size_t cap) {
     return 0;
 }
 
+static volatile sig_atomic_t hangup;   /* SIGHUP/SIGTERM: the window closed or we were asked to stop */
+static void on_hangup(int sig) { (void)sig; hangup = 1; }
+
 static void shims_remove(void) {
     if (!A.shim_dir[0]) return;
     char path[700];
+    /* a chatglad left in the background ends with the session */
+    snprintf(path, sizeof path, "%s/chatglad.pid", A.shim_dir);
+    FILE *pf = fopen(path, "r");
+    if (pf) {
+        long pid = 0;
+        if (fscanf(pf, "%ld", &pid) == 1 && pid > 1) kill((pid_t)pid, SIGTERM);
+        fclose(pf);
+        unlink(path);
+    }
+    snprintf(path, sizeof path, "%s/chatglad.sock", A.shim_dir);
+    unlink(path);
     for (int i = 0; i < NSHIMS; i++) {
         snprintf(path, sizeof path, "%s/%s", A.shim_dir, SHIM_NAMES[i]);
         unlink(path);
@@ -417,7 +431,7 @@ static void shims_create(const char *argv0) {
             len = have_chat
                 ? snprintf(script, sizeof script, "#!/bin/sh\n# Written by aperture for this session only.\nexec %s \"$@\"\n", chatq)
                 : snprintf(script, sizeof script, "#!/bin/sh\n# Written by aperture for this session only.\n"
-                           "echo \"chatglad is not built. Run 'make chat' in the aperture source folder (downloads a ~1.1 GB model).\" >&2\n"
+                           "echo \"chatglad is not built. Run 'make chat' (1.1 GB model) or 'make chat BIG=1' (2.5 GB, better) in the aperture source folder.\" >&2\n"
                            "exit 1\n");
         else
             len = snprintf(script, sizeof script, "#!/bin/sh\n# Written by aperture for this session only.\nexec %s --fetch \"$@\"\n", quoted);
@@ -436,6 +450,10 @@ static int spawn(void) {
     if (pid == 0) {
         setenv("TERM", "xterm-256color", 1);
         setenv("APERTURE_TERM", VERSION, 1);
+        if (A.shim_dir[0]) setenv("APERTURE_SESSION", A.shim_dir, 1);   /* chatglad keeps its socket here */
+        char ppid[24];
+        snprintf(ppid, sizeof ppid, "%ld", (long)getppid());               /* aperture itself */
+        setenv("APERTURE_PID", ppid, 1);
         unsetenv("COLUMNS"); unsetenv("LINES");
         if (A.shim_dir[0]) {
             const char *old = getenv("PATH");
@@ -1050,6 +1068,8 @@ int main(int argc, char **argv) {
         !setlocale(LC_CTYPE, "C.UTF-8") && !setlocale(LC_CTYPE, "en_US.UTF-8"))
         fprintf(stderr, "aperture: warning: no UTF-8 locale; non-ASCII text may not display\n");
     signal(SIGPIPE, SIG_IGN);
+    signal(SIGHUP, on_hangup);           /* still end the shell and clean up */
+    signal(SIGTERM, on_hangup);
     if (!A.no_shims) shims_create(argv[0]);
     fputs("\033[3 q", stdout);      /* blinking underline cursor, like the old credits */
     fflush(stdout);
@@ -1090,7 +1110,7 @@ int main(int argc, char **argv) {
 
     A.running = 1;
     double last_draw = -1;
-    while (A.running) {
+    while (A.running && !hangup) {
         struct pollfd fds[2] = { { 0, POLLIN, 0 }, { A.master, POLLIN, 0 } };
         int nfds = A.master >= 0 ? 2 : 1;
         if (poll(fds, (nfds_t)nfds, 33) < 0 && errno != EINTR) break;
@@ -1108,7 +1128,7 @@ int main(int argc, char **argv) {
     endwin();
     shims_remove();
     fputs("\033[0 q", stdout);
-    printf("Goodbye. The enrichment center thanks you for your participation. It won't miss you.\n");
+    if (!hangup) printf("Goodbye. The enrichment center thanks you for your participation. It won't miss you.\n");
     vt_free(A.vt);
     return 0;
 }

@@ -41,7 +41,10 @@ static const char KNOW_TERMINAL[] =
 "Enrichment Center, which runs their real shell. Its menu key is Ctrl+] followed by: t (cycle theme: amber, chamber, "
 "lab), p (side panel), m (mute the commentary log), l (clear log), [ (scrollback, also Shift+PgUp), q (quit). "
 "After the shell exits, q leaves and r restarts it. Inside it, fastfetch and neofetch show aperture's own fetch. "
-"You are reached with the chatglad command; /reset forgets the chat, /exit leaves, Ctrl+C stops a reply.\n";
+"You are reached with the chatglad command; /reset forgets the chat, /undo reverts your last file change, "
+"/exit leaves, Ctrl+C stops a reply. make chat builds you with the small 1.5B core, make chat BIG=1 with the "
+"4B core, which can use tools. Ctrl+Z or /bg puts you in the background with the model loaded, and "
+"chatglad resumes you.\n";
 
 static const char KNOW_C[] =
 "C AND C++ SUPPORT NOTES:\n"

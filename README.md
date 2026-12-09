@@ -88,26 +88,108 @@ outside aperture.
 ### chatglad (optional local AI)
 
 ```bash
-make chat
+make chat          # Qwen2.5 1.5B: 1.1 GB download, about 2 GB of RAM
+make chat BIG=1    # Qwen3 4B: 2.5 GB download, about 3.5 GB of RAM, much better, can use the terminal
 ```
 
 This optional target downloads [llama.cpp](https://github.com/ggml-org/llama.cpp)
-(a pinned release) and builds it. It then downloads a small language model
-([Qwen2.5-1.5B-Instruct](https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF),
-Q4_K_M, 1.1 GB, Apache-2.0), checks its SHA-256 and builds `chatglad`. A
-plain `make` does none of this. Building needs `git`, `cmake`, a C++
-compiler and `curl`.
+(a pinned release) and builds it. It then downloads the model and the offline
+[cppreference](https://en.cppreference.com) archive (6.6 MB), checks their SHA-256 hashes and
+builds `chatglad`. A plain `make` does none of this. Building needs `git`, `cmake`, a C++
+compiler, `curl` and `xz`.
 
-Then start `./aperture` and type `chatglad`. It refuses to run outside aperture.
+| | `make chat` | `make chat BIG=1` |
+|---|---|---|
+| Model | [Qwen2.5-1.5B-Instruct](https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF) Q4_K_M | [Qwen3-4B-Instruct-2507](https://huggingface.co/bartowski/Qwen_Qwen3-4B-Instruct-2507-GGUF) Q4_K_M |
+| Download | 1.1 GB | 2.5 GB |
+| RAM while chatting | about 2 GB | about 3.5 GB |
+| Licence | Apache-2.0 | Apache-2.0 |
+| Tools (files, terminal, web) | off (`--tools` turns them on, unreliably) | yes |
 
-- Runs entirely on your machine: no network, no server, no account.
-- About 1.1 GB of disk and 1.5–2 GB of RAM while chatting, nothing when closed.
+You can build both. `chatglad` uses the big one when it is there; `chatglad --small` picks the
+other. Then start `./aperture` and type `chatglad`. It refuses to run outside aperture.
+
+- Runs entirely on your machine: no account, and nothing leaves it unless you approve a web search.
+- Never uses more than 6 GB of RAM. Change the limit with `make chat MAX_RAM=4096` or
+  `APERTURE_MAX_RAM=4096 chatglad` (in MB). When memory is short it keeps less of the conversation,
+  and it refuses to start rather than go over the limit.
 - Replies stream in character, and the side panel shows the watching eye while the AI talks.
-- `/reset` forgets the conversation, `/exit` or Ctrl+D leaves, Ctrl+C stops a reply.
+- `/reset` forgets the conversation, `/exit` or Ctrl+D leaves, Ctrl+C stops a reply or a command,
+  Ctrl+Z or `/bg` puts it in the background (see below).
 
-**What it knows.** A model this small can't be retrained here, so its
-knowledge is given to it as reference text it reads when it wakes up (that's
-the few seconds of "waking up the central core"):
+**Using your computer.** With the big model, GLaDOS has tools, like Claude Code does, and
+uses them to answer you: "what's in this folder?", "why doesn't main.c compile?", "add a
+`--verbose` flag to main.c", "write a Makefile for this project". She calls one tool,
+reads the result and carries on until she can answer.
+
+| Tool | What it does | Needs your yes |
+|---|---|---|
+| `list_files` | lists a folder, with sizes | no |
+| `read_file` | reads a text file with line numbers, a page at a time | no |
+| `search_files` | searches the files under a folder (regex, case-insensitive) | no |
+| `write_file` | creates a file, or replaces a whole file | yes, with a preview |
+| `edit_file` | replaces one exact piece of a file | yes, with a diff |
+| `run_command` | runs a shell command | yes |
+| `lookup_reference` | reads cppreference, a man page or your notes | no |
+| `remember` | saves a note to `~/.config/aperture/knowledge.txt` for future chats | no (shown) |
+| `web_search` | searches the web through [FrogFind](https://frogfind.com) | yes |
+| `read_webpage` | reads a search result or any address as text | yes |
+
+```
+  ┌─ GLaDOS wants to edit main.c (line 12)
+  │ -     puts("hello");
+  │ +     puts("goodbye");
+  └─ apply it? yes / no / always this session:
+```
+
+- `y` allows, `n` refuses (she is told), `a` allows every change and command for the rest of the session.
+- `/undo` reverts her last file change (up to 32 of them, newest first; a file she created is removed).
+- Commands run without a keyboard (`sudo`, editors and pagers can't prompt), are stopped after
+  60 seconds, and run in the chat's own folder: `cd` is remembered between commands.
+- She sees at most about 2.5 KB of each command's output and 5 KB of a file per read, and uses
+  at most 12 tools per question.
+- `chatglad --no-tools` turns all of this off; `chatglad --tools` turns it on for the small model.
+
+**The web.** When she doesn't know how to do something, she checks the local references
+first, then asks to search the web. Searching uses FrogFind, which serves plain light
+pages, and the pages are fetched with `links` (`www-client/links` on Gentoo). If `links` isn't
+installed, `lynx`, `w3m` or `curl` are used instead. Results are opened directly from their
+own sites. This is the only part of chatglad that uses the network, so every search and every
+page needs your yes. Your `https_proxy` setting is passed on to links. `chatglad --no-web`
+turns it off.
+
+With no internet (no network route and no proxy), chatglad says so when it starts, and web
+calls don't ask you anything. She is told she is offline and answers from her own knowledge,
+cppreference and the man pages, saying that the answer may be incomplete. The web comes
+back on its own when the connection does.
+
+**Background.** Press **Ctrl+Z**, or type `/bg`, to put the chat in the background and get
+your shell back. The model stays loaded and the conversation is kept. Type `chatglad` again to
+resume instantly; the last screen of the chat is shown again. It works like `dtach`: the chat
+runs in a small server in the aperture session's folder. It ends when you `/exit` the chat or
+when aperture closes, including when the window is closed. Options such as `--small` only
+apply when a new chat starts. `chatglad --foreground` runs it the old way.
+
+Read what you approve: a small model can be confidently wrong.
+
+**References.** When you mention a C or C++ name (`memcpy`, `std::vector::reserve`,
+`unique_ptr`, `fork()`...), chatglad looks it up before answering and tells you which page it read:
+
+```
+  ▸ consulted cppreference: std::vector<T,Allocator>::reserve
+```
+
+The big model can also look things up by itself. The sources, in order:
+
+- your own notes: `~/.config/aperture/docs/<name>.txt` (or any extension) answers lookups for `<name>`,
+- cppreference, the C and C++ reference, converted to a 17 MB text file at build time by `src/refbuild.c`,
+- the man pages installed on your computer (`fork(2)`, `tar`, `pthread_create`...).
+
+`make chat DOCS=0` skips the cppreference download. cppreference content is licensed
+CC-BY-SA 3.0 and GFDL; it is downloaded when you build and is not part of this repository.
+
+**What else it knows.** Its knowledge is given to it as reference text it reads when it
+wakes up (the few seconds of "waking up the central core"):
 
 - the Portal games: Aperture Science, GLaDOS, Chell, Wheatley, Cave Johnson, Caroline and the testing elements (`src/knowledge.h`),
 - this computer: live OS, kernel, CPU, memory, disk, uptime and package facts, gathered at start-up,
@@ -115,11 +197,11 @@ the few seconds of "waking up the central core"):
 - a C/C++ support sheet: common crashes, linker and compiler errors, sanitizers, gdb, memory rules, modern C++ habits,
 - anything you write in `~/.config/aperture/knowledge.txt`.
 
-It's a 1.5B model, so expect a sarcastic helper that is right about the basics,
-not an expert. It can mix up lore details or write C++ with bugs, so check any
+These are small models: expect a sarcastic helper that is right about the basics, not an
+expert. The 1.5B model in particular mixes up lore and writes C++ with bugs, so check any
 code it gives you.
 
-**Other models.** Pass a different GGUF file and its hash to make:
+**Other models.** Pass a different GGUF file and its hash to make, for example:
 
 ```bash
 # better at C/C++, weaker at chatting (1.1 GB, Apache-2.0)
@@ -127,17 +209,11 @@ make chat MODEL_URL=https://huggingface.co/Qwen/Qwen2.5-Coder-1.5B-Instruct-GGUF
           MODEL_SHA256=cc324af070c2ecbfd324a30884d2f951a7ff756aba85cb811a6ec436933bb046
 ```
 
-```bash
-# smarter overall, slower: 2.1 GB, about 3 GB of RAM (Qwen research licence: personal, non-commercial use)
-make chat MODEL_URL=https://huggingface.co/Qwen/Qwen2.5-3B-Instruct-GGUF/resolve/main/qwen2.5-3b-instruct-q4_k_m.gguf \
-          MODEL_SHA256=626b4a6678b86442240e33df819e00132d3ba7dddfe1cdc4fbb18e0a9615c62d
-```
+This replaces `models/chatglad.gguf`, so delete that file first. You can also point
+`APERTURE_MODEL` at any GGUF file. `CHATGLAD_DEBUG=1` shows llama.cpp's own messages.
 
-To switch models, delete `models/chatglad.gguf` first.
-You can also point `APERTURE_MODEL` at any GGUF file.
-
-`make install-chat` installs `chatglad` and the model under `PREFIX`. `make distclean`
-removes the downloaded llama.cpp and model.
+`make install-chat` (add `BIG=1` for the big model) installs `chatglad`, the model and the
+reference text under `PREFIX`. `make distclean` removes everything that was downloaded.
 
 ## Themes
 
@@ -167,6 +243,11 @@ src/glados.c  remarks, command/output classification, typed log
 src/fetch.c   the built-in fetch (aperture --fetch)
 src/chatglad.c  the optional local AI chat (make chat)
 src/knowledge.h what chatglad is told before every conversation
+src/reference.c cppreference, man page and notes lookups for chatglad
+src/refbuild.c  converts the offline cppreference HTML to text (make chat)
+src/filetools.c the file tools chatglad's AI uses (read, list, search, write, edit, undo)
+src/webtools.c  web search (FrogFind) and page reading through links, with offline detection
+src/attach.c    keeps chatglad running in the background so the chatglad command can resume it
 src/main.c    ncurses UI, pty, keyboard, event loop
 ```
 
