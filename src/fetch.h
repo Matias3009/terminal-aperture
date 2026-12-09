@@ -1,0 +1,8 @@
+/* fetch.h - system information with the aperture logo, sized to the terminal */
+#ifndef APERTURE_FETCH_H
+#define APERTURE_FETCH_H
+
+/* Entry point for `aperture --fetch`. Returns the process exit status. */
+int fetch_main(int argc, char **argv);
+
+#endif

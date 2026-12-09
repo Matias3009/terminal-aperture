@@ -34,6 +34,7 @@
 #endif
 
 #include "art.h"
+#include "fetch.h"
 #include "glados.h"
 #include "vt.h"
 
@@ -244,8 +245,9 @@ static void cell_style(const Cell *c, int *pair, attr_t *at) {
         if (c->bg == COL_DEFAULT) bg = t->bg;
         else {
             double l = luma(c->bg);
-            if (l < 0.12) bg = t->bg;
-            else if (l < 0.45) bg = t->shades[0];
+            if (l < 0.02) bg = t->bg;                 /* true black stays black */
+            else if (l < 0.25) bg = t->shades[0];
+            else if (l < 0.45) bg = t->shades[1];
             else { bg = t->shades[4]; fg = 16; }
         }
     } else {
@@ -339,54 +341,72 @@ static void on_text(void *u, uint32_t ch) {
     }
 }
 
-/* fastfetch prints the distro logo next to its info, and the full-size
- * logos are wider than the terminal pane once the side panel takes its
- * share. A session-only wrapper asks for the distro's small logo instead,
- * unless the command already chooses a logo itself. */
-static const char FASTFETCH_SHIM[] =
-    "#!/bin/sh\n"
-    "# Written by aperture for this session only: ask fastfetch for the\n"
-    "# distro's small logo so the output fits inside the terminal pane.\n"
-    "here=$(CDPATH= cd -- \"$(dirname -- \"$0\")\" && pwd)\n"
-    "real=\n"
-    "IFS=:\n"
-    "for d in $PATH; do\n"
-    "  [ -n \"$d\" ] && [ \"$d\" != \"$here\" ] || continue\n"
-    "  if [ -x \"$d/fastfetch\" ] && [ ! -d \"$d/fastfetch\" ]; then real=\"$d/fastfetch\"; break; fi\n"
-    "done\n"
-    "unset IFS\n"
-    "if [ -z \"$real\" ]; then echo \"fastfetch: command not found\" >&2; exit 127; fi\n"
-    "for a in \"$@\"; do\n"
-    "  case \"$a\" in\n"
-    "    -l|--logo*|--file*|--data*|--raw*|--sixel*|--kitty*|--iterm*|--chafa*) exec \"$real\" \"$@\" ;;\n"
-    "  esac\n"
-    "done\n"
-    "exec \"$real\" --logo-type small \"$@\"\n";
+/* Inside aperture, fastfetch and neofetch are answered by aperture's own
+ * fetch (`aperture --fetch`), which draws the aperture logo and always fits
+ * the terminal pane. This is done with small wrapper scripts in a temporary
+ * folder put first in the PATH of aperture's shell only; nothing on the
+ * system is changed and the folder is removed on exit. */
+static const char *SHIM_NAMES[] = { "fastfetch", "neofetch", "aperture-fetch" };
+#define NSHIMS ((int)(sizeof SHIM_NAMES / sizeof *SHIM_NAMES))
 
-static void shims_create(void) {
-    const char *tmp = getenv("TMPDIR");
-    if (!tmp || !*tmp) tmp = "/tmp";
-    snprintf(A.shim_dir, sizeof A.shim_dir, "%s/aperture-XXXXXX", tmp);
-    if (!mkdtemp(A.shim_dir)) { A.shim_dir[0] = 0; return; }
-    char path[600];
-    snprintf(path, sizeof path, "%s/fastfetch", A.shim_dir);
-    int fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0755);
-    if (fd < 0 || write(fd, FASTFETCH_SHIM, sizeof FASTFETCH_SHIM - 1) != (ssize_t)(sizeof FASTFETCH_SHIM - 1)) {
-        if (fd >= 0) { close(fd); unlink(path); }
-        rmdir(A.shim_dir);
-        A.shim_dir[0] = 0;
-        return;
+static int self_path(const char *argv0, char *out, size_t cap) {
+    ssize_t n = readlink("/proc/self/exe", out, cap - 1);
+    if (n > 0) { out[n] = 0; return 1; }
+    if (strchr(argv0, '/')) return realpath(argv0, out) != NULL;
+    const char *path = getenv("PATH");
+    if (!path) return 0;
+    char dir[4096];
+    for (const char *p = path; *p;) {
+        size_t len = strcspn(p, ":");
+        snprintf(dir, sizeof dir, "%.*s/%s", (int)len, p, argv0);
+        if (len && access(dir, X_OK) == 0 && realpath(dir, out)) return 1;
+        p += len;
+        if (*p == ':') p++;
     }
-    close(fd);
+    return 0;
 }
 
 static void shims_remove(void) {
     if (!A.shim_dir[0]) return;
-    char path[600];
-    snprintf(path, sizeof path, "%s/fastfetch", A.shim_dir);
-    unlink(path);
+    char path[700];
+    for (int i = 0; i < NSHIMS; i++) {
+        snprintf(path, sizeof path, "%s/%s", A.shim_dir, SHIM_NAMES[i]);
+        unlink(path);
+    }
     rmdir(A.shim_dir);
     A.shim_dir[0] = 0;
+}
+
+static void shims_create(const char *argv0) {
+    char self[4096], quoted[8192];
+    if (!self_path(argv0, self, sizeof self)) return;
+    /* single-quote the path for sh */
+    size_t q = 0;
+    quoted[q++] = '\'';
+    for (const char *p = self; *p && q < sizeof quoted - 6; p++) {
+        if (*p == '\'') { memcpy(quoted + q, "'\\''", 4); q += 4; }
+        else quoted[q++] = *p;
+    }
+    quoted[q++] = '\'';
+    quoted[q] = 0;
+
+    const char *tmp = getenv("TMPDIR");
+    if (!tmp || !*tmp) tmp = "/tmp";
+    snprintf(A.shim_dir, sizeof A.shim_dir, "%s/aperture-XXXXXX", tmp);
+    if (!mkdtemp(A.shim_dir)) { A.shim_dir[0] = 0; return; }
+
+    char script[8400], path[700];
+    int len = snprintf(script, sizeof script,
+                       "#!/bin/sh\n"
+                       "# Written by aperture for this session only.\n"
+                       "exec %s --fetch \"$@\"\n", quoted);
+    for (int i = 0; i < NSHIMS; i++) {
+        snprintf(path, sizeof path, "%s/%s", A.shim_dir, SHIM_NAMES[i]);
+        int fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0755);
+        int ok = fd >= 0 && write(fd, script, (size_t)len) == len;
+        if (fd >= 0) close(fd);
+        if (!ok) { shims_remove(); return; }
+    }
 }
 
 static int spawn(void) {
@@ -461,7 +481,7 @@ static int say(Quip q) {
 static int chance(Quip q) {
     switch (q) {
     case Q_GIT: case Q_CLEAR: case Q_BUILD: return 25;
-    case Q_SUDO: case Q_RM: case Q_VIM: case Q_SSH: return 50;
+    case Q_SUDO: case Q_RM: case Q_VIM: case Q_SSH: case Q_FETCH: return 50;
     default: return 100;
     }
 }
@@ -962,7 +982,8 @@ static void usage(const char *argv0) {
            "  -n         skip the boot sequence\n"
            "  -p         start with the side panel hidden\n"
            "  -s LINES   scrollback lines (default 5000)\n"
-           "  -f         leave fastfetch alone (by default it is asked for small logos)\n"
+           "  -f         keep the real fastfetch/neofetch (by default they show aperture's fetch)\n"
+           "  --fetch    print system information with the aperture logo, then exit\n"
            "  -h         this help\n\n"
            "inside: ^] t theme, ^] p panel, ^] m mute, ^] [ scrollback (or Shift+PgUp),\n"
            "        ^] l clear log, ^] q quit, ^] ^] send a literal ^]\n", VERSION, argv0);
@@ -970,6 +991,7 @@ static void usage(const char *argv0) {
 
 int main(int argc, char **argv) {
     int skip_boot = 0, scrollback = 5000, opt;
+    if (argc > 1 && !strcmp(argv[1], "--fetch")) return fetch_main(argc - 1, argv + 1);
     A.panel = 1; A.master = -1;
     while ((opt = getopt(argc, argv, "t:qnps:fh")) != -1) {
         switch (opt) {
@@ -1007,7 +1029,7 @@ int main(int argc, char **argv) {
         !setlocale(LC_CTYPE, "C.UTF-8") && !setlocale(LC_CTYPE, "en_US.UTF-8"))
         fprintf(stderr, "aperture: warning: no UTF-8 locale; non-ASCII text may not display\n");
     signal(SIGPIPE, SIG_IGN);
-    if (!A.no_shims) shims_create();
+    if (!A.no_shims) shims_create(argv[0]);
     fputs("\033[3 q", stdout);      /* blinking underline cursor, like the old credits */
     fflush(stdout);
 

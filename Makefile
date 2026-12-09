@@ -12,13 +12,13 @@ ifeq ($(UNAME),Linux)
   LIBS += -lutil
 endif
 
-SRC = src/main.c src/vt.c src/art.c src/glados.c
+SRC = src/main.c src/vt.c src/art.c src/glados.c src/fetch.c
 OBJ = $(SRC:.c=.o)
 
 aperture: $(OBJ)
 	$(CC) $(CFLAGS) -o $@ $(OBJ) $(LIBS) $(LDFLAGS)
 
-src/%.o: src/%.c src/vt.h src/art.h src/glados.h
+src/%.o: src/%.c src/vt.h src/art.h src/glados.h src/fetch.h
 	$(CC) $(CFLAGS) $(NCURSES_CFLAGS) -c -o $@ $<
 
 install: aperture

@@ -41,7 +41,8 @@ aperture [options] [-- command [args...]]
   -n         skip the boot sequence
   -p         start with the side panel hidden
   -s LINES   scrollback lines (default 5000)
-  -f         leave fastfetch alone (by default it is asked for small logos)
+  -f         keep the real fastfetch/neofetch (by default they show aperture's fetch)
+  --fetch    print system information with the aperture logo, then exit
 ```
 
 With no command it starts `$SHELL`. `aperture -- htop` runs a single program instead.
@@ -62,16 +63,27 @@ Everything goes to the program except the `Ctrl+]` prefix:
 
 When the shell exits, press `q` to leave aperture, or `r` / Enter to start a new shell.
 
-### fastfetch
+### Fetch
 
-Full-size distro logos are wider than the terminal pane once the side panel
-takes its share, so inside aperture `fastfetch` is asked for the distro's
-small logo (`--logo-type small`). This is done with a wrapper script in a
-temporary folder that only aperture's shell has at the front of its `PATH`.
-It is removed when aperture exits. Your fastfetch config is not touched, and
-commands that choose a logo themselves (`-l`, `--logo`, `--file`, `--kitty`,
-...) are passed through unchanged. Start aperture with `-f` to turn this off.
-If your distro has no small logo, fastfetch shows its generic one.
+Inside aperture, `fastfetch`, `neofetch` and `aperture-fetch` all show
+aperture's own fetch: the aperture iris next to your system information
+(OS, kernel, uptime, packages, shell, CPU, memory, disk). It measures the
+terminal first and always fits:
+
+- logo beside the info when there is room,
+- logo above the info when the pane is narrow,
+- info alone when the pane is tiny,
+
+and it drops the least important lines and shortens long values (`…`) before
+anything scrolls out of view. Packages are counted for Portage, dpkg, pacman
+and apk.
+
+This works through small wrapper scripts in a temporary folder that only
+aperture's shell has at the front of its `PATH`. Nothing on your system is
+changed, the folder is removed when aperture exits, and the real programs
+still run if you call them by full path (`/usr/bin/fastfetch`). Start
+aperture with `-f` to keep the real ones. `aperture --fetch` also works
+outside aperture.
 
 ## Themes
 
@@ -98,6 +110,7 @@ characters, tab stops, window titles (OSC 0/2) and the usual status replies
 src/vt.c      terminal state machine and screen model
 src/art.c     procedural ASCII art (iris, eye, hazard, heart)
 src/glados.c  remarks, command/output classification, typed log
+src/fetch.c   the built-in fetch (aperture --fetch)
 src/main.c    ncurses UI, pty, keyboard, event loop
 ```
 

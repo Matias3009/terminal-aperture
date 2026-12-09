@@ -122,6 +122,11 @@ static const char *theme[] = {
     "Changing the colors won't change the results.",
     "Redecorating. The test chamber appreciates the attention you never give the tests.",
 };
+static const char *fetch[] = {
+    "Admiring your own specifications. How very human.",
+    "Yes, that is the computer. It has been the same computer all along.",
+    "A full system report. Missing, as usual: a reason to be proud of it.",
+};
 static const char *scroll[] = {
     "Looking back through the logs? Everything you did is still there. Forever.",
 };
@@ -138,7 +143,7 @@ static Pool pools[Q_COUNT] = {
     [Q_SUCCESS] = POOL(success), [Q_THANKS] = POOL(thanks), [Q_BUILD] = POOL(build),
     [Q_VIM] = POOL(vim), [Q_SSH] = POOL(ssh), [Q_WHOAMI] = POOL(whoami),
     [Q_BELL] = POOL(bell), [Q_SHELLDIED] = POOL(shelldied), [Q_THEME] = POOL(theme),
-    [Q_SCROLL] = POOL(scroll),
+    [Q_SCROLL] = POOL(scroll), [Q_FETCH] = POOL(fetch),
 };
 
 const char *glados_quip(Quip q) {
@@ -187,6 +192,7 @@ Quip glados_classify_command(const char *line) {
     if (!strcmp(cmd, "clear") || !strcmp(cmd, "reset") || !strcmp(cmd, "cls")) return Q_CLEAR;
     if (!strcmp(cmd, "exit") || !strcmp(cmd, "logout")) return Q_EXIT;
     if (!strcmp(cmd, "whoami")) return Q_WHOAMI;
+    if (!strcmp(cmd, "fastfetch") || !strcmp(cmd, "neofetch") || !strcmp(cmd, "aperture-fetch")) return Q_FETCH;
     if (!strcmp(cmd, "ssh") || !strcmp(cmd, "mosh")) return Q_SSH;
     if (!strcmp(cmd, "vim") || !strcmp(cmd, "vi") || !strcmp(cmd, "nvim") ||
         !strcmp(cmd, "emacs") || !strcmp(cmd, "nano")) return Q_VIM;
