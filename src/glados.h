@@ -1,0 +1,45 @@
+/* glados.h - the facility's resident personality: remarks and the typed log */
+#ifndef APERTURE_GLADOS_H
+#define APERTURE_GLADOS_H
+
+typedef enum {
+    Q_GREET, Q_NOTFOUND, Q_PERM, Q_NOFILE, Q_ERROR, Q_SEGV, Q_SUDO, Q_RM, Q_RMRF,
+    Q_CLEAR, Q_GIT, Q_GITFORCE, Q_EXIT, Q_CTRLC, Q_IDLE, Q_SUCCESS, Q_THANKS,
+    Q_BUILD, Q_VIM, Q_SSH, Q_WHOAMI, Q_BELL, Q_SHELLDIED, Q_THEME, Q_SCROLL,
+    Q_COUNT,
+    Q_NONE = -1
+} Quip;
+
+const char *glados_quip(Quip q);
+
+/* What a submitted command line deserves a remark about (or Q_NONE). */
+Quip glados_classify_command(const char *line);
+/* What a line of program output deserves a remark about (or Q_NONE). */
+Quip glados_classify_output(const char *line);
+/* Errors get the hazard symbol in the art panel. */
+int  glados_is_alarming(Quip q);
+
+#define LOG_MAX 48
+#define LOG_LEN 320
+
+typedef struct {
+    char text[LOG_LEN];
+    int sys;           /* system line (dim, fast) vs. spoken remark */
+    double start;      /* when typing of this line begins */
+    double cps;        /* characters per second */
+} LogMsg;
+
+typedef struct {
+    LogMsg msg[LOG_MAX];
+    int head, count;   /* ring buffer, head = oldest */
+    int muted;
+} Log;
+
+void log_init(Log *l);
+void log_push(Log *l, double now, int sys, const char *fmt, ...);
+void log_clear(Log *l);
+const LogMsg *log_get(const Log *l, int i);      /* 0 = oldest */
+int  log_typed(const LogMsg *m, double now);     /* chars revealed so far */
+int  log_speaking(const Log *l, double now);     /* a remark is being typed */
+
+#endif
