@@ -41,6 +41,7 @@ aperture [options] [-- command [args...]]
   -n         skip the boot sequence
   -p         start with the side panel hidden
   -s LINES   scrollback lines (default 5000)
+  -f         leave fastfetch alone (by default it is asked for small logos)
 ```
 
 With no command it starts `$SHELL`. `aperture -- htop` runs a single program instead.
@@ -59,7 +60,18 @@ Everything goes to the program except the `Ctrl+]` prefix:
 | `^]` `q` | quit |
 | `^]` `^]` | send a literal `^]` |
 
-When the shell exits, press any key to start a new one.
+When the shell exits, press `q` to leave aperture, or `r` / Enter to start a new shell.
+
+### fastfetch
+
+Full-size distro logos are wider than the terminal pane once the side panel
+takes its share, so inside aperture `fastfetch` is asked for the distro's
+small logo (`--logo-type small`). This is done with a wrapper script in a
+temporary folder that only aperture's shell has at the front of its `PATH`.
+It is removed when aperture exits. Your fastfetch config is not touched, and
+commands that choose a logo themselves (`-l`, `--logo`, `--file`, `--kitty`,
+...) are passed through unchanged. Start aperture with `-f` to turn this off.
+If your distro has no small logo, fastfetch shows its generic one.
 
 ## Themes
 
@@ -67,7 +79,9 @@ When the shell exits, press any key to start a new one.
 - **chamber**: yellow on blue with a pink log, like a CRT photographed in a dim lab. Program colours are kept but adjusted to stay readable on blue.
 - **lab**: white and cyan on near-black.
 
-On terminals with only 8 colours (such as the Linux console) each theme falls back to the closest basic colours.
+On terminals with only 8 colours, such as the Linux console (the Ctrl+Alt+F1…F6
+ttys), every theme keeps the programs' own colours, bright colours are shown
+with bold, and text is never drawn in its own background colour.
 
 ## What gets emulated
 

@@ -54,15 +54,19 @@ typedef struct {
     short shades[6];             /* dark -> bright, for mono mode */
     short ansi[16];              /* how the 16 basic colours look on this background */
     short bg8, fg8, log8, art8;  /* 8-colour fallback */
+    short map8[8];               /* basic program colours on this background */
 } Theme;
 
 static const Theme THEMES[] = {
     { "amber", 1, 16, 214, 220, 136, 172, 172, 214, 136, 136, 220, 16, 214,
-      { 94, 130, 136, 172, 214, 228 }, { 0 }, COLOR_BLACK, COLOR_YELLOW, COLOR_YELLOW, COLOR_YELLOW },
+      { 94, 130, 136, 172, 214, 228 }, { 0 }, COLOR_BLACK, COLOR_YELLOW, COLOR_YELLOW, COLOR_YELLOW,
+      { 0, 1, 2, 3, 4, 5, 6, 7 } },
     { "chamber", 0, 61, 221, 227, 186, 221, 211, 218, 183, 178, 227, 17, 221,
-      { 0 }, { 17, 210, 157, 228, 153, 219, 159, 255, 60, 203, 121, 227, 117, 213, 123, 231 }, COLOR_BLUE, COLOR_YELLOW, COLOR_MAGENTA, COLOR_YELLOW },
+      { 0 }, { 17, 210, 157, 228, 153, 219, 159, 255, 60, 203, 121, 227, 117, 213, 123, 231 }, COLOR_BLUE, COLOR_YELLOW, COLOR_MAGENTA, COLOR_YELLOW,
+      { 0, 1, 2, 3, 7, 5, 6, 7 } },
     { "lab", 0, 234, 254, 231, 245, 67, 81, 159, 245, 67, 81, 16, 81,
-      { 0 }, { 238, 167, 114, 221, 75, 176, 80, 252, 244, 203, 120, 227, 111, 213, 87, 231 }, COLOR_BLACK, COLOR_WHITE, COLOR_CYAN, COLOR_CYAN },
+      { 0 }, { 238, 167, 114, 221, 75, 176, 80, 252, 244, 203, 120, 227, 111, 213, 87, 231 }, COLOR_BLACK, COLOR_WHITE, COLOR_CYAN, COLOR_CYAN,
+      { 0, 1, 2, 3, 4, 5, 6, 7 } },
 };
 #define NTHEMES ((int)(sizeof THEMES / sizeof *THEMES))
 
@@ -77,6 +81,7 @@ typedef struct {
 
     int theme, panel, quiet;
     int c256;                      /* host terminal has 256 colours */
+    int c16;                       /* host has real bright colours 8-15 (else bright = bold) */
 
     /* layout */
     int H, W, side;
@@ -104,6 +109,9 @@ typedef struct {
     /* boot */
     int booting, boot_i;
     double boot_next;
+
+    char shim_dir[512];            /* session-only wrappers put first in PATH */
+    int no_shims;
 
     char user[64], host[64];
     int subject;
@@ -153,15 +161,22 @@ static int nearest_256(int r, int g, int b) {
     return dg < dc ? 232 + gi : cube;
 }
 
-static int nearest_8(int r, int g, int b) {
+static int nearest_16(int r, int g, int b) {
     int best = 0, bd = 1 << 30;
-    for (int i = 0; i < 8; i++) {
+    for (int i = 0; i < 16; i++) {
         int cr, cg, cb;
         xterm_rgb(i, &cr, &cg, &cb);
         int d = (cr - r) * (cr - r) + (cg - g) * (cg - g) + (cb - b) * (cb - b);
         if (d < bd) { bd = d; best = i; }
     }
     return best;
+}
+
+static int basic16(uint32_t c) {
+    if (COL_KIND(c) == COL_PAL && (c & 255) < 16) return (int)(c & 255);
+    int r, g, b;
+    color_rgb(c, &r, &g, &b);
+    return nearest_16(r, g, b);
 }
 
 static double luma(uint32_t c) {
@@ -197,15 +212,27 @@ static void cell_style(const Cell *c, int *pair, attr_t *at) {
 #endif
 
     if (!A.c256) {
-        fg = c->fg == COL_DEFAULT ? t->fg8 : -1;
-        bg = c->bg == COL_DEFAULT ? t->bg8 : -1;
-        int r, g, b;
-        if (fg < 0) { if (COL_KIND(c->fg) == COL_PAL && (c->fg & 255) < 16) fg = (c->fg & 255) % 8;
-                      else { color_rgb(c->fg, &r, &g, &b); fg = (short)nearest_8(r, g, b); } }
-        if (bg < 0) { if (COL_KIND(c->bg) == COL_PAL && (c->bg & 255) < 16) bg = (c->bg & 255) % 8;
-                      else { color_rgb(c->bg, &r, &g, &b); bg = (short)nearest_8(r, g, b); } }
-        if (t->mono) { if (c->fg != COL_DEFAULT && fg != COLOR_BLACK) fg = t->fg8;
-                       if (c->bg != COL_DEFAULT && bg != COLOR_BLACK) { bg = t->fg8; fg = COLOR_BLACK; } }
+        /* Basic terminals such as the Linux console (the Ctrl+Alt+F1..F6
+         * ttys): only 8 colours, bright ones reached through bold, no dim.
+         * Program colours are kept, even in mono themes, because 8 colours
+         * leave no shades to tell things apart with. */
+        int bright = 0;
+        bg = c->bg == COL_DEFAULT ? t->bg8 : (short)(basic16(c->bg) % 8);
+        if (c->fg == COL_DEFAULT) fg = t->fg8;
+        else {
+            int i = basic16(c->fg);
+            bright = i >= 8;
+            fg = t->map8[i % 8];
+        }
+        if (bright) { if (A.c16) fg += 8; else a |= A_BOLD; }
+        /* never draw text in its own background colour; bold black is the
+         * console's dark grey and stays visible on black */
+        int boldblack = (fg % 8 == COLOR_BLACK) && (a & A_BOLD);
+        if (fg % 8 == bg && !boldblack)
+            fg = bg == t->bg8 ? t->fg8
+               : (bg == COLOR_BLACK || bg == COLOR_BLUE || bg == COLOR_RED || bg == COLOR_MAGENTA) ? COLOR_WHITE
+               : COLOR_BLACK;
+        a &= ~(attr_t)A_DIM;
     } else if (t->mono) {
         if (c->fg == COL_DEFAULT) fg = (ca & AT_BOLD) ? t->bold : t->fg;
         else {
@@ -312,6 +339,56 @@ static void on_text(void *u, uint32_t ch) {
     }
 }
 
+/* fastfetch prints the distro logo next to its info, and the full-size
+ * logos are wider than the terminal pane once the side panel takes its
+ * share. A session-only wrapper asks for the distro's small logo instead,
+ * unless the command already chooses a logo itself. */
+static const char FASTFETCH_SHIM[] =
+    "#!/bin/sh\n"
+    "# Written by aperture for this session only: ask fastfetch for the\n"
+    "# distro's small logo so the output fits inside the terminal pane.\n"
+    "here=$(CDPATH= cd -- \"$(dirname -- \"$0\")\" && pwd)\n"
+    "real=\n"
+    "IFS=:\n"
+    "for d in $PATH; do\n"
+    "  [ -n \"$d\" ] && [ \"$d\" != \"$here\" ] || continue\n"
+    "  if [ -x \"$d/fastfetch\" ] && [ ! -d \"$d/fastfetch\" ]; then real=\"$d/fastfetch\"; break; fi\n"
+    "done\n"
+    "unset IFS\n"
+    "if [ -z \"$real\" ]; then echo \"fastfetch: command not found\" >&2; exit 127; fi\n"
+    "for a in \"$@\"; do\n"
+    "  case \"$a\" in\n"
+    "    -l|--logo*|--file*|--data*|--raw*|--sixel*|--kitty*|--iterm*|--chafa*) exec \"$real\" \"$@\" ;;\n"
+    "  esac\n"
+    "done\n"
+    "exec \"$real\" --logo-type small \"$@\"\n";
+
+static void shims_create(void) {
+    const char *tmp = getenv("TMPDIR");
+    if (!tmp || !*tmp) tmp = "/tmp";
+    snprintf(A.shim_dir, sizeof A.shim_dir, "%s/aperture-XXXXXX", tmp);
+    if (!mkdtemp(A.shim_dir)) { A.shim_dir[0] = 0; return; }
+    char path[600];
+    snprintf(path, sizeof path, "%s/fastfetch", A.shim_dir);
+    int fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0755);
+    if (fd < 0 || write(fd, FASTFETCH_SHIM, sizeof FASTFETCH_SHIM - 1) != (ssize_t)(sizeof FASTFETCH_SHIM - 1)) {
+        if (fd >= 0) { close(fd); unlink(path); }
+        rmdir(A.shim_dir);
+        A.shim_dir[0] = 0;
+        return;
+    }
+    close(fd);
+}
+
+static void shims_remove(void) {
+    if (!A.shim_dir[0]) return;
+    char path[600];
+    snprintf(path, sizeof path, "%s/fastfetch", A.shim_dir);
+    unlink(path);
+    rmdir(A.shim_dir);
+    A.shim_dir[0] = 0;
+}
+
 static int spawn(void) {
     struct winsize ws = { .ws_row = (unsigned short)A.trows, .ws_col = (unsigned short)A.tcols };
     pid_t pid = forkpty(&A.master, NULL, NULL, &ws);
@@ -320,6 +397,11 @@ static int spawn(void) {
         setenv("TERM", "xterm-256color", 1);
         setenv("APERTURE_TERM", VERSION, 1);
         unsetenv("COLUMNS"); unsetenv("LINES");
+        if (A.shim_dir[0]) {
+            const char *old = getenv("PATH");
+            char *p = malloc(strlen(A.shim_dir) + (old ? strlen(old) : 0) + 2);
+            if (p) { sprintf(p, "%s:%s", A.shim_dir, old ? old : "/usr/bin:/bin"); setenv("PATH", p, 1); }
+        }
         signal(SIGPIPE, SIG_DFL);
         if (A.cmd) { execvp(A.cmd[0], A.cmd); }
         else {
@@ -342,7 +424,7 @@ static void child_died(void) {
     A.master = -1; A.child = 0; A.dead = 1;
     char msg[160];
     snprintf(msg, sizeof msg,
-             "\r\n\033[0;1m[ session terminated, status %d. press any key to respawn, ^] q to leave ]\033[0m\r\n",
+             "\r\n\033[0;1m[ session terminated, status %d. press q to leave aperture, r or Enter to respawn ]\033[0m\r\n",
              A.exit_status);
     vt_feed_str(A.vt, msg);
     say(Q_SHELLDIED);
@@ -594,7 +676,8 @@ static void draw_log(double t) {
     int bg = tc(t_->bg, t_->bg8);
     int border = pair_for(tc(t_->border_log, t_->log8), bg);
     int text = pair_for(tc(t_->log_fg, t_->log8), bg);
-    int sys = pair_for(tc(t_->log_sys, t_->log8), bg);
+    int sys = pair_for(tc(t_->log_sys, COLOR_WHITE), bg);
+    attr_t dim = A.c256 ? A_DIM : 0;
     box_dash(0, A.sx, A.logh, A.sw, border, A.log.muted ? "core log (muted)" : "core log", border);
 
     int iw = A.sw - 4, ih = A.logh - 2;
@@ -619,8 +702,8 @@ static void draw_log(double t) {
     for (int i = first; i < nl; i++, y++) {
         WLine *L = &lines[i];
         int x = A.sx + 2;
-        if (L->sys) { put_str(y, x, 2, "> ", A_DIM, sys); x += 2; }
-        attr_t at = L->sys ? A_DIM : A_BOLD;
+        if (L->sys) { put_str(y, x, 2, "> ", dim, sys); x += 2; }
+        attr_t at = L->sys ? dim : A_BOLD;
         attr_set(at, 0, L->sys ? &sys : &text);
         mvaddnstr(y, x, L->s, L->len);
         if (L->cursor && fmod(t, 1.0) < 0.6) addch('_');
@@ -652,7 +735,7 @@ static void draw_art(double t) {
         for (int c = 0; c < cols; c++) {
             int i = r * cols + c, L = lvl[i];
             int pair = L >= 2 ? p_hi : p_lo;
-            attr_t at = L == 0 ? A_DIM : L == 3 ? A_BOLD : 0;
+            attr_t at = A.c256 ? (L == 0 ? A_DIM : L == 3 ? A_BOLD : 0) : (L >= 2 ? A_BOLD : 0);
             attr_set(at, 0, &pair);
             mvaddch(y0 + r, A.sx + c, (chtype)(unsigned char)buf[i]);
         }
@@ -668,6 +751,8 @@ static void draw_bar(double t) {
     int secs = (int)t;
     if (A.prefix)
         snprintf(left, sizeof left, " ^] COMMAND:  t theme   p panel   m mute   l clear log   [ scrollback   q quit   ^] send ^]");
+    else if (A.dead)
+        snprintf(left, sizeof left, " SESSION ENDED:  q leave aperture   r or Enter respawn");
     else if (A.scroll_mode)
         snprintf(left, sizeof left, " SCROLLBACK:  up/down  pgup/pgdn  g/G top/bottom   q leave");
     else
@@ -853,8 +938,11 @@ static void handle_input(void) {
             continue;
         }
         if (A.dead) {
-            vt_feed_str(A.vt, "\r\n");
-            if (spawn() == 0) log_push(&A.log, t, 1, "session respawned");
+            if (!is_key && (ch == 'q' || ch == 'Q' || ch == 4 || ch == 27)) { A.running = 0; return; }
+            if ((!is_key && (ch == 'r' || ch == 'R' || ch == '\r')) || (is_key && ch == KEY_ENTER)) {
+                vt_feed_str(A.vt, "\r\n");
+                if (spawn() == 0) log_push(&A.log, t, 1, "session respawned");
+            }
             continue;
         }
         A.offset = 0;
@@ -874,6 +962,7 @@ static void usage(const char *argv0) {
            "  -n         skip the boot sequence\n"
            "  -p         start with the side panel hidden\n"
            "  -s LINES   scrollback lines (default 5000)\n"
+           "  -f         leave fastfetch alone (by default it is asked for small logos)\n"
            "  -h         this help\n\n"
            "inside: ^] t theme, ^] p panel, ^] m mute, ^] [ scrollback (or Shift+PgUp),\n"
            "        ^] l clear log, ^] q quit, ^] ^] send a literal ^]\n", VERSION, argv0);
@@ -882,7 +971,7 @@ static void usage(const char *argv0) {
 int main(int argc, char **argv) {
     int skip_boot = 0, scrollback = 5000, opt;
     A.panel = 1; A.master = -1;
-    while ((opt = getopt(argc, argv, "t:qnps:h")) != -1) {
+    while ((opt = getopt(argc, argv, "t:qnps:fh")) != -1) {
         switch (opt) {
         case 't':
             A.theme = -1;
@@ -893,6 +982,7 @@ int main(int argc, char **argv) {
         case 'n': skip_boot = 1; break;
         case 'p': A.panel = 0; break;
         case 's': scrollback = CLAMP(atoi(optarg), 0, 200000); break;
+        case 'f': A.no_shims = 1; break;
         case 'h': usage(argv[0]); return 0;
         default: usage(argv[0]); return 2;
         }
@@ -917,6 +1007,7 @@ int main(int argc, char **argv) {
         !setlocale(LC_CTYPE, "C.UTF-8") && !setlocale(LC_CTYPE, "en_US.UTF-8"))
         fprintf(stderr, "aperture: warning: no UTF-8 locale; non-ASCII text may not display\n");
     signal(SIGPIPE, SIG_IGN);
+    if (!A.no_shims) shims_create();
     fputs("\033[3 q", stdout);      /* blinking underline cursor, like the old credits */
     fflush(stdout);
 
@@ -927,10 +1018,11 @@ int main(int argc, char **argv) {
     set_escdelay(25);
     if (has_colors()) { start_color(); use_default_colors(); }
     A.c256 = COLORS >= 256;
+    A.c16 = COLORS >= 16;
 
     layout();
     A.vt = vt_new(A.trows, A.tcols, scrollback);
-    if (!A.vt) { endwin(); fprintf(stderr, "aperture: out of memory\n"); return 1; }
+    if (!A.vt) { endwin(); shims_remove(); fprintf(stderr, "aperture: out of memory\n"); return 1; }
     A.vt->on_reply = on_reply;
     A.vt->on_text = on_text;
 
@@ -971,6 +1063,7 @@ int main(int argc, char **argv) {
 
     if (A.child > 0) { kill(A.child, SIGHUP); waitpid(A.child, NULL, 0); }
     endwin();
+    shims_remove();
     fputs("\033[0 q", stdout);
     printf("Goodbye. The enrichment center thanks you for your participation. It won't miss you.\n");
     vt_free(A.vt);
