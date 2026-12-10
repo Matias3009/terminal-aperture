@@ -32,7 +32,7 @@ ifeq ($(UNAME),Linux)
   LIBS += -lutil
 endif
 
-SRC = src/main.c src/vt.c src/art.c src/glados.c src/fetch.c src/voice.c
+SRC = src/main.c src/vt.c src/art.c src/glados.c src/fetch.c src/voice.c src/quipnet.c
 OBJ = $(SRC:.c=.o)
 
 aperture: $(OBJ)
@@ -40,6 +40,15 @@ aperture: $(OBJ)
 
 src/%.o: src/%.c src/vt.h src/art.h src/glados.h src/fetch.h
 	$(CC) $(CFLAGS) $(NCURSES_CFLAGS) -c -o $@ $<
+
+src/main.o src/quipnet.o: src/quipnet.h
+src/quipnet.o: src/quipnet_weights.h
+
+# the quip network's weights (src/quipnet_weights.h is kept in git; this retrains it, ~15 s)
+quipnet: tools/quipnet-train.c src/quipnet.c src/quipnet.h src/glados.c src/glados.h
+	$(CC) -O2 -std=c11 -DQN_NO_WEIGHTS -Isrc -o quipnet-train tools/quipnet-train.c src/quipnet.c src/glados.c -lm
+	./quipnet-train src/quipnet_weights.h
+	rm -f quipnet-train
 
 # plain make install: the terminal. With PROFILE=N: what that profile built, after asking.
 ifeq ($(PROFILE),)
@@ -349,4 +358,4 @@ clean:
 distclean: clean
 	rm -rf third_party models
 
-.PHONY: install chat chat-big voice coder install-chat install-voice clean distclean profile profile-install
+.PHONY: quipnet install chat chat-big voice coder install-chat install-voice clean distclean profile profile-install

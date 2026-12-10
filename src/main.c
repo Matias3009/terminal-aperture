@@ -38,6 +38,7 @@
 #include "fetch.h"
 #include "glados.h"
 #include "voice.h"
+#include "quipnet.h"
 #include "vt.h"
 
 #define VERSION "1.0"
@@ -115,6 +116,14 @@ typedef struct {
     double last_submit, last_quip, last_key, last_output;
     int cmd_commented, success_checked, idle_count, bells_seen;
     double next_idle;
+
+    /* what the quip network knows about the session (quipnet.h) */
+    char cmd_line[512], prev_line[512];
+    int cmd_failed, cmd_build, out_event;        /* this command: errors seen, compiles, error remark tried */
+    int fail_streak, ok_streak, prev_failed, prev_build_failed, late_said;
+    double quip_times[8];                        /* her last remarks, for "talkative lately" */
+    double dismissals, dismissed_at;             /* the subject silencing her, fading over ~10 minutes */
+    int net_debug;                               /* APERTURE_QUIPNET_DEBUG=1: its choices in the log */
 
     /* boot */
     int booting, boot_i;
@@ -334,6 +343,9 @@ static void write_all(const char *s, size_t n) {
 static void on_reply(void *u, const char *buf, size_t len) { (void)u; write_all(buf, len); }
 
 static int say(Quip q);
+static int net_say(int event, Quip hint);
+static void command_finished(int remark);
+static void dismissed(double t);
 
 static void on_text(void *u, uint32_t ch) {
     (void)u;
@@ -343,9 +355,18 @@ static void on_text(void *u, uint32_t ch) {
         /* a compile error: a quick red flash, like a flinch (at most every ~0.6 s) */
         if (A.building && !A.vt->alt_active && t > A.flash_until + 0.25 && glados_is_build_error(A.outline))
             A.flash_until = t + 0.35;
-        if (!A.vt->alt_active && !A.cmd_commented && t - A.last_submit < 4.0) {
+        if (!A.vt->alt_active && !A.success_checked) {
             Quip q = glados_classify_output(A.outline);
-            if (q != Q_NONE && say(q)) A.cmd_commented = 1;
+            if (q != Q_NONE || (A.cmd_build && glados_is_build_error(A.outline))) A.cmd_failed = 1;
+            if (q == Q_NOTFOUND) {            /* gti, sl, claer: a typo rather than a missing program */
+                char w[64] = "";
+                sscanf(A.cmd_line, "%63s", w);
+                if (glados_is_typo(w)) q = Q_TYPO;
+            }
+            if (q != Q_NONE && !A.out_event && t - A.last_submit < 4.0) {   /* the first error line asks */
+                A.out_event = 1;
+                if (net_say(QE_OUTPUT, q)) A.cmd_commented = 1;
+            }
         }
         A.outlen = 0;
     } else if (ch < 0x80 && A.outlen < (int)sizeof A.outline - 1) {
@@ -590,6 +611,7 @@ static void toggle_voice(double t) {
         speak(hello);
     } else {
         voice_stop();
+        dismissed(t);
         log_push(&A.log, t, 1, "voice off. the silence is noted.");
     }
 }
@@ -608,13 +630,83 @@ static int say(Quip q) {
     return 1;
 }
 
-/* how often each command category is worth a remark (percent) */
-static int chance(Quip q) {
-    switch (q) {
-    case Q_GIT: case Q_CLEAR: case Q_BUILD: return 25;
-    case Q_SUDO: case Q_RM: case Q_VIM: case Q_SSH: case Q_FETCH: return 50;
-    default: return 100;
+/* ---- the quip network decides when and what (quipnet.h) ------------------- */
+
+static double faded_dismissals(double t) { return A.dismissals * exp(-(t - A.dismissed_at) / 600.0); }
+
+/* ask the network about an event; a remark when it says so. 1 if she spoke */
+static int net_say(int event, Quip hint) {
+    if (A.quiet || A.log.muted || A.booting || A.vt->mouse_wanted) return 0;   /* chatglad open: she talks there */
+    double t = elapsed();
+    if (t - A.last_quip < 1.5) return 0;
+    QnCtx c = { 0 };
+    c.event = event;
+    c.hint = hint;
+    c.since_quip = t - A.last_quip;
+    for (int i = 0; i < 8; i++) if (A.quip_times[i] > 0 && t - A.quip_times[i] < 300) c.recent_quips++;
+    c.fail_streak = A.fail_streak;
+    c.ok_streak = A.ok_streak;
+    c.repeat = A.cmd_line[0] && !strcmp(A.cmd_line, A.prev_line);
+    c.prev_failed = A.prev_failed;
+    if (event == QE_FIN_OK || event == QE_FIN_FAIL)
+        c.duration = (A.last_output > A.last_submit ? A.last_output : t) - A.last_submit;
+    time_t now = time(NULL);
+    struct tm *lt = localtime(&now);
+    c.hour = lt ? lt->tm_hour : 12;
+    c.late_said = A.late_said;
+    c.is_build = A.cmd_build;
+    c.prev_build_failed = A.prev_build_failed;
+    c.dismissals = faded_dismissals(t);
+    c.idle_count = A.idle_count;
+    c.commented = A.cmd_commented;
+    float p[QN_OUT];
+    Quip q = quipnet_decide(&c, p);
+    if (A.net_debug) {                        /* the three likeliest choices */
+        static const char *const EV[] = { "typed", "output", "done", "failed", "idle", "ctrl-c", "bell" };
+        int best[3] = { -1, -1, -1 };
+        for (int o = 0; o < QN_OUT; o++)
+            for (int k = 0; k < 3; k++)
+                if (best[k] < 0 || p[o] > p[best[k]]) { memmove(best + k + 1, best + k, (size_t)(2 - k) * sizeof *best); best[k] = o; break; }
+        char line[200];
+        snprintf(line, sizeof line, "net %s: %s %.0f%% %s %.0f%% %s %.0f%% -> %s", EV[event],
+                 quipnet_name(best[0]), p[best[0]] * 100, quipnet_name(best[1]), p[best[1]] * 100,
+                 quipnet_name(best[2]), p[best[2]] * 100, q == Q_NONE ? "silent" : quipnet_name(q));
+        const char *dbg = getenv("APERTURE_QUIPNET_DEBUG");
+        FILE *f = dbg && dbg[0] == '/' ? fopen(dbg, "a") : NULL;   /* a path: to that file */
+        if (f) { fprintf(f, "%s  [%s]\n", line, A.cmd_line); fclose(f); }
+        else log_push(&A.log, t, 1, "%s", line);
     }
+    if (q == Q_NONE) return 0;
+    A.last_quip = t;
+    memmove(A.quip_times + 1, A.quip_times, 7 * sizeof *A.quip_times);
+    A.quip_times[0] = t;
+    if (q == Q_LATE) A.late_said = 1;
+    const char *quip = glados_quip(q);
+    log_push(&A.log, t, 0, "%s", quip);
+    speak(quip);
+    if (glados_is_alarming(q)) { A.art_override = ART_HAZARD; A.art_until = t + 4.5; }
+    if (q == Q_THANKS) { A.art_override = ART_HEART; A.art_until = t + 5; }
+    return 1;
+}
+
+/* the subject silenced her (cleared the log, muted her, turned off the voice): if it came soon
+ * after a remark, that remark was unwelcome, and the network learns from it */
+static void dismissed(double t) {
+    if (t - A.last_quip > 20) return;
+    quipnet_feedback(0);
+    A.dismissals = faded_dismissals(t) + 1;
+    A.dismissed_at = t;
+}
+
+/* a command came to an end (back at the prompt): its remark, then the streaks move on */
+static void command_finished(int remark) {
+    int failed = A.cmd_failed;
+    if (remark && net_say(failed ? QE_FIN_FAIL : QE_FIN_OK, failed ? Q_ERROR : Q_SUCCESS)) A.cmd_commented = 1;
+    if (failed) { A.fail_streak++; A.ok_streak = 0; }
+    else { A.ok_streak++; A.fail_streak = 0; }
+    A.prev_failed = failed;
+    if (A.cmd_build) A.prev_build_failed = failed;
+    A.success_checked = 1;
 }
 
 /* Text on the cursor row after the last prompt marker, for when the typed
@@ -649,11 +741,19 @@ static void submit_line(void) {
     if (A.in_uncertain || A.inlen == 0) screen_command(line, sizeof line);
     else { A.inbuf[A.inlen] = 0; snprintf(line, sizeof line, "%s", A.inbuf); }
     A.inlen = 0; A.in_uncertain = 0;
+    if (!A.success_checked) command_finished(0);   /* typed ahead: the last one counts, silently */
     A.last_submit = elapsed();
-    A.cmd_commented = 0; A.success_checked = 0;
-    A.building = glados_is_build_command(line);
+    A.cmd_commented = 0; A.success_checked = 0; A.cmd_failed = 0; A.out_event = 0;
+    A.building = A.cmd_build = glados_is_build_command(line);
+    snprintf(A.prev_line, sizeof A.prev_line, "%s", A.cmd_line);
+    char *l = line;
+    while (*l == ' ') l++;
+    snprintf(A.cmd_line, sizeof A.cmd_line, "%s", l);
+    for (size_t n = strlen(A.cmd_line); n && A.cmd_line[n - 1] == ' '; n--) A.cmd_line[n - 1] = 0;
+    if (!A.cmd_line[0]) { A.success_checked = 1; return; }   /* just Enter */
     Quip q = glados_classify_command(line);
-    if (q != Q_NONE && random() % 100 < chance(q) && say(q)) A.cmd_commented = 1;
+    if (q == Q_THANKS && A.last_submit - A.last_quip < 120) quipnet_feedback(1);   /* her last remark landed */
+    if (net_say(QE_SUBMIT, q)) A.cmd_commented = 1;
 }
 
 static void track_key(wint_t ch, int is_key) {
@@ -667,7 +767,7 @@ static void track_key(wint_t ch, int is_key) {
     if (ch == '\r') submit_line();
     else if (ch == 0x7f || ch == 8) { if (A.inlen) { do A.inlen--; while (A.inlen && (A.inbuf[A.inlen] & 0xC0) == 0x80); } }
     else if (ch == 3) {
-        if (A.inlen || elapsed() - A.last_submit < 30) if (random() % 100 < 40) say(Q_CTRLC);
+        if (A.inlen || elapsed() - A.last_submit < 30) net_say(QE_CTRLC, Q_CTRLC);
         A.inlen = 0; A.in_uncertain = 0;
     }
     else if (ch == 0x15) { A.inlen = 0; A.in_uncertain = 0; }
@@ -690,13 +790,12 @@ static void periodic(double t) {
     if (A.vt->mouse_wanted && !chat_was) voice_stop();
     chat_was = A.vt->mouse_wanted;
     /* a remark when a command has quietly finished without errors */
-    if (!A.success_checked && A.last_submit > 0 && t - A.last_submit > 1.2 && t - A.last_output > 0.4) {
-        A.success_checked = 1;
-        if (!A.cmd_commented && !A.vt->alt_active && at_prompt() && random() % 100 < 10) say(Q_SUCCESS);
-    }
+    if (!A.success_checked && A.last_submit > 0 && t - A.last_submit > 0.6 && t - A.last_output > 0.4 &&
+        !A.vt->alt_active && at_prompt())
+        command_finished(1);
     /* idleness */
     if (t > A.next_idle && A.idle_count < 3 && !A.booting) {
-        say(Q_IDLE);
+        net_say(QE_IDLE, Q_IDLE);
         A.idle_count++;
         A.next_idle = t + 300;
     }
@@ -705,7 +804,7 @@ static void periodic(double t) {
         A.bells_seen = A.vt->bell;
         beep();
         static double last_bell_quip = -100;
-        if (t - last_bell_quip > 90 && random() % 100 < 30) { last_bell_quip = t; say(Q_BELL); }
+        if (t - last_bell_quip > 20) { last_bell_quip = t; net_say(QE_BELL, Q_BELL); }
     }
 }
 
@@ -1047,10 +1146,11 @@ static void prefix_command(wint_t ch, int is_key) {
     case 'p': A.panel = !A.panel; apply_size(); break;
     case 'm':
         A.log.muted = !A.log.muted;
+        if (A.log.muted) dismissed(t);
         log_push(&A.log, t, 1, A.log.muted ? "commentary muted. it will be noted." : "commentary resumed");
         break;
     case 's': toggle_voice(t); break;
-    case 'l': log_clear(&A.log); break;
+    case 'l': dismissed(t); log_clear(&A.log); break;
     case 'v': paste_clip(); break;
     case '[': enter_scroll(); break;
     case 'q': A.running = 0; break;
@@ -1273,6 +1373,9 @@ int main(int argc, char **argv) {
     A.log.muted = A.quiet;
     A.next_idle = 150;
     A.last_quip = -100;
+    quipnet_init();
+    A.net_debug = getenv("APERTURE_QUIPNET_DEBUG") && (*getenv("APERTURE_QUIPNET_DEBUG") == '1' ||
+                                                       *getenv("APERTURE_QUIPNET_DEBUG") == '/');
     A.last_submit = -100;
     A.success_checked = 1;
 
@@ -1312,6 +1415,7 @@ int main(int argc, char **argv) {
 
     if (A.child > 0) { kill(A.child, SIGHUP); waitpid(A.child, NULL, 0); }
     voice_stop();
+    quipnet_save();
     endwin();
     shims_remove();
     fputs("\033[0 q", stdout);

@@ -87,6 +87,39 @@ Everything goes to the program except the `Ctrl+]` prefix:
 | `^]` `q` | quit |
 | `^]` `^]` | send a literal `^]` |
 
+### When and what she says
+
+The core log has about 390 remarks in 49 kinds: errors, typos (`gti`, `sl`, `claer`), `sudo`,
+`rm -rf`, `chmod 777`, `dd` and `mkfs`, package installs and system updates, docker, `kill`,
+tests, builds, editors, scripts, network and monitoring tools, idleness, and the session itself:
+the same failing command again, several failures or successes in a row, a build that finally
+passes after failing, a command that ran for minutes, working at 3 a.m. She never says the same
+line twice within four remarks of that kind.
+
+Whether she speaks, and with which kind of remark, is decided by a micro neural network
+(`src/quipnet.c`): 72 inputs, 24 hidden units, 50 outputs, 3002 weights, a few microseconds per
+decision. For each event (a command typed, an error printed, a command finishing, idleness,
+Ctrl+C, the bell) it reads what happened, what the line looks like, and how the session is going
+(time since her last remark, how talkative she has been, streaks, repeats, how long the command
+ran, the hour, whether you silenced her lately) and gives a probability for every kind of remark
+and for silence; she picks from it. Kinds that make no sense for the event are ruled out, so a
+clean build is never called a segfault.
+
+- It was trained on generated terminal sessions (`make quipnet` retrains it in about 15 seconds,
+  `tools/quipnet-train.c`; no one's real terminal was recorded), to behave like this: errors and
+  dangerous commands almost always get a remark, routine ones (`ls`, `cd`) almost never, never
+  right on top of the previous remark, and less after she has been chatty. On scenarios it never
+  saw, its chance of speaking is within about 1.3 points of what it was taught, with the right kind
+  of remark 98% of the time.
+- It keeps learning from you. Clearing the log (`^] l`), muting her (`^] m`) or turning the voice
+  off within 20 seconds of a remark tells it that remark was unwelcome: she is quieter for a while,
+  and a little quieter in that kind of situation for good. Typing `thanks` soon after a remark
+  does the opposite. What it learned is kept in `~/.config/aperture/quipnet.bin`; delete the file
+  to start over.
+- `APERTURE_QUIPNET_DEBUG=1 aperture` shows each decision in the log (`net failed: repeat 31%
+  failstreak 14% ... -> repeat`); give it a file path instead to write them there.
+- While chatglad is open she leaves the talking to it.
+
 When a build fails (`make`, `cmake`, `ninja`, `gcc`, `g++`, `clang`, `cargo build`, `go build`...,
 also after `cd build && make`), the art panel and the right end of the bottom bar flinch red for a
 moment at each error line.
@@ -532,6 +565,8 @@ characters, tab stops, window titles (OSC 0/2) and the usual status replies
 src/vt.c      terminal state machine and screen model
 src/art.c     procedural ASCII art (iris, eye, hazard, heart)
 src/glados.c  remarks, command/output classification, typed log
+src/quipnet.c the micro neural network that decides when and what she says
+tools/quipnet-train.c  trains it (make quipnet) and writes src/quipnet_weights.h
 src/fetch.c   the built-in fetch (aperture --fetch)
 src/chatglad.c  the optional local AI chat (make chat)
 src/knowledge.h what chatglad is told before every conversation
