@@ -82,7 +82,8 @@ else
     case "$n" in
     1|2) echo "  memory while chatting: about 2 GB" ;;
     3|4) echo "  memory while chatting: about 3.5 GB" ;;
-    5) echo "  memory while chatting: about 3.5 GB, up to 6 GB on the code core" ;;
+    5) echo "  memory while chatting: about 3.5 GB, up to 6.2 GB on the code core with its helper and voice"
+       echo "  memory limit (APERTURE_MAX_RAM): ${MAX_RAM_SHOWN:-6656} MB, room for all of it at once" ;;
     esac
 fi
 echo

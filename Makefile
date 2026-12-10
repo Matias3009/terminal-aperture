@@ -52,18 +52,22 @@ endif
 # each level is the one below plus more; PROFILE= stops the inner makes from recursing.
 # The plan script lists it all and asks: answering no (status 1) ends here quietly.
 P_MAKE = $(MAKE) PROFILE= profile=
+# profile 5 has everything at once: the code core (about 5.1 GB), its helper (0.8 GB) and the
+# voice (0.3 GB) need about 6.2 GB, so it gets a 6.5 GB limit unless MAX_RAM= is given
+P5_RAM = $(if $(filter command line environment,$(origin MAX_RAM)),$(MAX_RAM),6656)
 PLAN = YES="$(YES)" sh scripts/profile.sh
 ASK = r=0; $(PLAN) $(1) "$(PROFILE)" "$(VOICE)" "$(PREFIX)" "$(GPU)" || r=$$?; \
 	if [ $$r = 1 ]; then exit 0; elif [ $$r != 0 ]; then exit $$r; fi
 profile:
-	@$(call ASK,build); \
+	@export MAX_RAM_SHOWN=$(if $(filter 5,$(PROFILE)),$(P5_RAM),$(MAX_RAM)); $(call ASK,build); \
 	case "$(PROFILE)" in \
 	0) $(P_MAKE) aperture ;; \
 	1) $(P_MAKE) chat DOCS=0 ;; \
 	2) $(P_MAKE) chat ;; \
 	3) $(P_MAKE) chat BIG=1 ;; \
 	4) $(P_MAKE) chat BIG=1 && $(P_MAKE) voice ;; \
-	5) $(P_MAKE) chat && $(P_MAKE) chat BIG=1 CODER=1 && $(P_MAKE) voice ;; \
+	5) $(P_MAKE) chat MAX_RAM=$(P5_RAM) && $(P_MAKE) chat BIG=1 CODER=1 MAX_RAM=$(P5_RAM) && \
+	   $(P_MAKE) voice MAX_RAM=$(P5_RAM) ;; \
 	esac && echo "profile $(PROFILE) is built$(if $(filter 0,$(PROFILE)),: ./aperture,: start ./aperture and type chatglad)"
 
 # only what the profile has, even when more is downloaded here
@@ -76,7 +80,7 @@ profile-install:
 	2) $(P_MAKE) install-chat $(NO_EXTRA) I_VOICE=0 ;; \
 	3) $(P_MAKE) install-chat BIG=1 $(NO_EXTRA) I_VOICE=0 ;; \
 	4) $(P_MAKE) install-chat BIG=1 $(NO_EXTRA) ;; \
-	5) $(P_MAKE) install-chat BIG=1 CODER=1 ;; \
+	5) $(P_MAKE) install-chat BIG=1 CODER=1 MAX_RAM=$(P5_RAM) ;; \
 	esac
 
 # ---- optional: chatglad, a local AI to talk to (make chat) --------------------
@@ -234,7 +238,9 @@ $(LLAMA_BUILD)/src/libllama.a: $(LLAMA_DIR)/CMakeLists.txt
 	cmake -S $(LLAMA_DIR) -B $(LLAMA_BUILD) $(LLAMA_CMAKE)
 	cmake --build $(LLAMA_BUILD) --target llama -j
 
-src/chatglad.o: src/chatglad.c src/knowledge.h src/fetch.h src/reference.h src/linuxdoc.h src/games.h src/voice.h src/lineedit.h src/filetools.h src/webtools.h src/attach.h $(LLAMA_BUILD)/src/libllama.a
+# recompile chatglad.o when MAX_RAM changes (the limit is compiled in)
+RAM_STAMP   := $(shell echo '$(MAX_RAM)' > .maxram.new; cmp -s .maxram.new .maxram || mv -f .maxram.new .maxram; rm -f .maxram.new; echo .maxram)
+src/chatglad.o: $(RAM_STAMP) src/chatglad.c src/knowledge.h src/fetch.h src/reference.h src/linuxdoc.h src/games.h src/voice.h src/lineedit.h src/filetools.h src/webtools.h src/attach.h $(LLAMA_BUILD)/src/libllama.a
 	$(CC) $(CFLAGS) -DCHATGLAD_MAX_RAM_MB=$(MAX_RAM) -I$(LLAMA_DIR)/include -I$(LLAMA_DIR)/ggml/include -c -o $@ $<
 
 src/reference.o: src/reference.c src/reference.h src/linuxdoc.h
@@ -330,7 +336,7 @@ install-chat: chat install
 	  install -m644 models/voice.onnx.json $(DESTDIR)$(PREFIX)/share/aperture/voice.onnx.json; fi
 
 clean:
-	rm -f aperture chatglad refbuild $(OBJ) src/chatglad.o src/reference.o src/filetools.o src/webtools.o src/attach.o src/linuxdoc.o src/linuxdoc.inc src/games.o src/voice.o src/lineedit.o .gpu
+	rm -f aperture chatglad refbuild $(OBJ) src/chatglad.o src/reference.o src/filetools.o src/webtools.o src/attach.o src/linuxdoc.o src/linuxdoc.inc src/games.o src/voice.o src/lineedit.o .gpu .maxram
 
 # removes the downloaded llama.cpp and model as well
 distclean: clean

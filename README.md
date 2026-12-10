@@ -42,7 +42,7 @@ make
 | `2` | + the offline C/C++ reference she answers from (cppreference) | 1.1 GB |
 | `3` | the 4B model instead (Qwen3 4B): much better answers, and she can use the terminal (about 3.5 GB of RAM) | 2.4 GB |
 | `4` | + her voice (Piper, ljspeech) | 2.5 GB |
-| `5` | everything: both talk models, the reference, the voice and the code core (Qwen2.5 Coder 7B and its fast helper; up to 6 GB of RAM) | 8.4 GB |
+| `5` | everything: both talk models, the reference, the voice and the code core (Qwen2.5 Coder 7B and its fast helper; up to 6.2 GB of RAM, and a 6.5 GB memory limit so all of it fits at once) | 8.4 GB |
 
 Before doing anything it lists every piece it will compile and download (what is already
 downloaded is marked as such), with the total size and the memory it needs, and asks
@@ -318,7 +318,9 @@ you> why does parser.c crash on empty input?
   them all in one pass, which on a CPU costs about as much as writing one token. Wherever the 7B
   would have written something else, its own choice wins, so the replies are the same ones the
   7B writes alone, only faster (speculative decoding). It takes about 0.8 GB more; when the memory
-  limit has no room for it, the startup line says so and she works without it.
+  limit has no room for it, the startup line says so and she works without it. With the voice on,
+  the default 6 GB limit is too tight for it: `make PROFILE=5` builds with 6.5 GB, or use
+  `make chat MAX_RAM=6656` (or `APERTURE_MAX_RAM=6656` at run time).
   `--no-draft` (or `CHATGLAD_DRAFT=off`) turns it off; `CHATGLAD_DRAFT=path` uses another
   small model of the same family.
 - `CHATGLAD_TIMING=1` prints the speed of every reply on stderr.
