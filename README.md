@@ -228,8 +228,8 @@ makes the voice flat, metallic and slightly synthetic (comb filter, chorus, a li
 modulation, raised pitch). Code, commands, paths and symbols are not read aloud.
 
 ```bash
-make voice                  # kristin (US English, public domain)
-make voice VOICE=ljspeech   # another US English voice, public domain
+make voice                  # ljspeech (US English, public domain); run it again to switch
+make voice VOICE=kristin    # another US English voice, public domain
 ```
 
 - `/voice` turns it on or off, `/voice fx 0` to `3` sets the filter (0 = plain voice, 2 = default).

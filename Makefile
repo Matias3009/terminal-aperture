@@ -111,9 +111,9 @@ ifneq ($(filter 1 yes true,$(DOCS)),)
 endif
 
 # her voice (make voice): Piper (MIT, github.com/rhasspy/piper) and one voice from
-# huggingface.co/rhasspy/piper-voices: VOICE=kristin or ljspeech (both public domain).
+# huggingface.co/rhasspy/piper-voices: VOICE=ljspeech (default) or kristin (both public domain).
 # (Voices whose configs were remade for newer Piper releases don't load in this one.)
-VOICE        ?= kristin
+VOICE        ?= ljspeech
 PIPER_REL     = https://github.com/rhasspy/piper/releases/download/2023.11.14-2
 ifeq ($(shell uname -m),aarch64)
   PIPER_ARCHIVE = piper_linux_aarch64.tar.gz
