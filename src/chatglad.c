@@ -42,6 +42,7 @@
 
 #define MODEL_BIG   "chatglad-big.gguf"   /* make chat BIG=1 */
 #define MODEL_SMALL "chatglad.gguf"       /* make chat */
+#define MODEL_CODER "chatglad-coder.gguf" /* make chat CODER=1: the code core */
 #define N_CTX 8192         /* conversation memory, in tokens (less if RAM is short) */
 #ifndef CHATGLAD_MAX_RAM_MB
 #define CHATGLAD_MAX_RAM_MB 6144   /* never use more than this (APERTURE_MAX_RAM overrides) */
@@ -1487,15 +1488,18 @@ static void usage(void) {
            "  --no-tools   do not let the AI run commands or look things up by itself\n"
            "  --no-web     no web search (otherwise she may search with your approval)\n"
            "  --foreground do not run in the background (Ctrl+Z then suspends it like any program)\n"
+           "  --coder      use only the code core (make chat CODER=1); --no-coder never loads it\n"
+           "               (default: code questions load it, a few other messages go back; /model)\n"
            "  --device cpu|gpu|both  where the model runs (default: both when chatglad was built\n"
            "               with make chat GPU=..., as many layers on the GPU as fit; also CHATGLAD_DEVICE)\n"
            "  --no-voice   start silent (make voice gives her a voice; /voice toggles it)\n"
            "  --say TEXT [--wav FILE]  speak TEXT in her voice (or save it) and exit\n"
            "Inside the chat: /reset forgets the conversation, /undo reverts the AI's last file\n"
-           "change, /ask makes her ask permission again after you answered \"always\",\n"
-           "/voice turns her voice on or off, /snippets lists what she gave you to copy, /copy N copies\n"
-           "one, /show N opens a folded part (in aperture, a click does the same), Ctrl+Z or /bg puts the chat in the background (chatglad resumes it, with the\n"
-           "model still loaded), /exit (or Ctrl+D) leaves,\n"
+           "change, /ask makes her ask permission again after you answered \"always\", /model\n"
+           "switches between the talk and code cores, /voice turns her voice on or off,\n"
+           "/snippets lists what she gave you to copy, /copy N copies one, /show N opens a folded\n"
+           "part (in aperture, a click does the same), Ctrl+Z or /bg puts the chat in the\n"
+           "background (chatglad resumes it, with the model still loaded), /exit (or Ctrl+D) leaves,\n"
            "Ctrl+C stops a reply or a running command. The AI may ask to run shell commands;\n"
            "each one needs your yes (a = yes for the rest of the session).\n"
            "APERTURE_MODEL=/path/to/model.gguf uses another model.\n");
@@ -1698,6 +1702,128 @@ static void tool_hint(const char *msg, Buf *out) {
         buf_str(out, "(Note: find out on this computer with run_command, unless the facts already say.)\n");
 }
 
+/* chat: some variety for the insults; precise: for answers built on looked-up reference text,
+ * so commands and numbers are copied rather than improvised */
+static void make_samplers(Chat *c) {
+    int nv = llama_vocab_n_tokens(c->vocab);
+    c->smpl_chat = llama_sampler_chain_init(llama_sampler_chain_default_params());
+    llama_sampler_chain_add(c->smpl_chat, llama_sampler_init_penalties(nv, 64, 1.1f, 0.0f, 0.0f));
+    llama_sampler_chain_add(c->smpl_chat, llama_sampler_init_top_k(40));
+    llama_sampler_chain_add(c->smpl_chat, llama_sampler_init_min_p(0.05f, 1));
+    llama_sampler_chain_add(c->smpl_chat, llama_sampler_init_temp(0.6f));
+    llama_sampler_chain_add(c->smpl_chat, llama_sampler_init_dist((uint32_t)time(NULL)));
+    c->smpl_precise = llama_sampler_chain_init(llama_sampler_chain_default_params());
+    llama_sampler_chain_add(c->smpl_precise, llama_sampler_init_penalties(nv, 64, 1.05f, 0.0f, 0.0f));
+    llama_sampler_chain_add(c->smpl_precise, llama_sampler_init_top_k(20));
+    llama_sampler_chain_add(c->smpl_precise, llama_sampler_init_min_p(0.15f, 1));
+    llama_sampler_chain_add(c->smpl_precise, llama_sampler_init_temp(0.2f));
+    llama_sampler_chain_add(c->smpl_precise, llama_sampler_init_dist((uint32_t)time(NULL) ^ 0x5eed));
+    c->smpl = c->smpl_chat;
+    c->tmpl = llama_model_chat_template(c->model, NULL);
+    if (!c->tmpl) c->tmpl = "chatml";
+}
+
+/* ---- two cores: the talk model, and the code model (make chat CODER=1) ---------
+ * Only one is in memory at a time. A code task loads the code core; after a few
+ * messages that are not about code she goes back to the talk core. Switching
+ * re-reads her notes, which takes a while on a CPU, so it does not flip-flop. */
+static long g_budget;
+static const char *g_device = "auto";
+static char talk_path[PATH_MAX], coder_path[PATH_MAX];
+static int on_coder;          /* the code core is loaded */
+static int coder_mode;        /* 0 auto, 1 code core only, 2 never */
+static int not_code_run;      /* messages in a row that were not about code */
+
+static void free_core(Chat *c) {
+    if (c->smpl_chat) llama_sampler_free(c->smpl_chat);
+    if (c->smpl_precise) llama_sampler_free(c->smpl_precise);
+    c->smpl = c->smpl_chat = c->smpl_precise = NULL;
+    if (c->batch) llama_batch_ext_free(c->batch);
+    c->batch = NULL;
+    if (c->ctx) llama_free(c->ctx);
+    c->ctx = NULL;
+    if (c->model) llama_model_free(c->model);
+    c->model = NULL;
+    c->n_past = c->prev_len = 0;
+}
+
+static int load_core(Chat *c, const char *path) {
+    c->model = load_model(path, g_device);
+    if (!c->model) return -1;
+    c->vocab = llama_model_get_vocab(c->model);
+    struct stat st;
+    long file_mb = stat(path, &st) == 0 ? (long)(st.st_size / (1024 * 1024)) : 0;
+    n_ctx = N_CTX;
+    while (n_ctx > 2048 && estimate_mb(c->model, file_mb, n_ctx) > g_budget) n_ctx /= 2;
+    for (;;) {
+        c->ctx = make_context(c->model, 1);
+        if (!c->ctx) c->ctx = make_context(c->model, 0);
+        if (c->ctx || n_ctx <= 2048) break;
+        n_ctx /= 2;
+    }
+    if (!c->ctx) { llama_model_free(c->model); c->model = NULL; return -1; }
+    c->batch = llama_batch_ext_init(c->ctx);
+    make_samplers(c);
+    return 0;
+}
+
+static int switch_core(Chat *c, int coder) {
+    if (coder == on_coder || (coder && !coder_path[0])) return 0;
+    char name[128] = "";
+    printf("\033[33m  \xe2\x96\xb8\033[0m \033[2mswitching to the %s core...\033[0m", coder ? "code" : "talk");
+    fflush(stdout);
+    free_core(c);
+    int ok = load_core(c, coder ? coder_path : talk_path) == 0;
+    if (!ok) {                                   /* back to what worked */
+        printf("\r\033[K\033[2m  [ the %s core did not fit in memory (APERTURE_MAX_RAM); staying on the %s core ]\033[0m\n",
+               coder ? "code" : "talk", coder ? "talk" : "code");
+        if (load_core(c, coder ? talk_path : coder_path) < 0) {
+            fprintf(stderr, "chatglad: could not reload the model\n");
+            exit(1);
+        }
+        if (coder) coder_mode = 2;
+        return -1;
+    }
+    on_coder = coder;
+    llama_model_meta_val_str(c->model, "general.name", name, sizeof name);
+    printf("\r\033[K\033[33m  \xe2\x96\xb8\033[0m \033[2mnow on the %s core (%s, %s); she re-reads her notes once\033[0m\n",
+           coder ? "code" : "talk", name[0] ? name : "?", device_note);
+    return 1;
+}
+
+/* is this message about code? (the code core then answers it) */
+static int is_code_msg(const char *msg) {
+    char low[1024];
+    size_t n = 0;
+    for (; msg[n] && n < sizeof low - 1; n++) low[n] = (char)tolower((unsigned char)msg[n]);
+    low[n] = 0;
+    static const char *const W[] = { "code", "program", "function", "compile", "compiler", "build", "makefile",
+        "script", "bug", "segfault", "crash", "error:", "warning:", "undefined reference", "pointer", "malloc",
+        "struct ", "class ", "#include", "std::", "printf", "c++", "python", "rust", "javascript", "algorithm",
+        "array", "linked list", "recursion", "refactor", "debug", "gdb", "valgrind", "header", "library",
+        "test it", "unit test", "código", "codigo", "programa", "función", "funcion", "compila", "depura", NULL };
+    for (int i = 0; W[i]; i++) if (strstr(low, W[i])) return 1;
+    if (strstr(low, " in c ") || strstr(low, " in c?") || strstr(low, " en c ")) return 1;
+    static const char *const EXT[] = { ".c", ".h", ".cpp", ".hpp", ".cc", ".py", ".rs", ".go", ".js", ".java", ".sh", NULL };
+    for (const char *p = low; *p; p++) {
+        if (*p != '.' || p == low || !isalnum((unsigned char)p[-1])) continue;
+        for (int i = 0; EXT[i]; i++) {
+            size_t k = strlen(EXT[i]);
+            if (!strncmp(p, EXT[i], k) && !isalnum((unsigned char)p[k])) return 1;
+        }
+    }
+    return 0;
+}
+
+/* before each message the subject types: pick the core for it */
+static void pick_core(Chat *c, const char *msg) {
+    if (!coder_path[0] || coder_mode == 2) return;
+    if (coder_mode == 1) { switch_core(c, 1); return; }
+    if (is_code_msg(msg)) { not_code_run = 0; switch_core(c, 1); return; }
+    if (on_coder && ++not_code_run >= 3) { not_code_run = 0; switch_core(c, 0); }
+}
+
+
 int main(int argc, char **argv) {
     if (argc > 1 && !strcmp(argv[1], "--voice-filter")) return voice_filter_main(argc, argv);
     if (argc > 1 && !strcmp(argv[1], "--say")) return say_main(argc, argv);
@@ -1721,6 +1847,8 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--voice")) voice = 1;
         else if (!strcmp(argv[i], "--device") && i + 1 < argc) device = argv[++i];
         else if (!strncmp(argv[i], "--device=", 9)) device = argv[i] + 9;
+        else if (!strcmp(argv[i], "--coder")) coder_mode = 1;
+        else if (!strcmp(argv[i], "--no-coder")) coder_mode = 2;
         else if (!strcmp(argv[i], "--cpu")) device = "cpu";
         else if (!strcmp(argv[i], "--gpu")) device = "gpu";
         else { fprintf(stderr, "chatglad: unknown option %s\n", argv[i]); usage(); return 1; }
@@ -1731,7 +1859,26 @@ int main(int argc, char **argv) {
     }
 
     char model_path[PATH_MAX];
+    const char *cm = getenv("CHATGLAD_CODER");
+    if (cm && (!strcmp(cm, "off") || !strcmp(cm, "0") || !strcmp(cm, "no"))) coder_mode = 2;
+    else if (cm && !strcmp(cm, "only")) coder_mode = 1;
     int found = find_model(argv[0], which, model_path, sizeof model_path);
+    if (found) {
+        /* the code core lives next to the talk model (or APERTURE_CODER_MODEL) */
+        snprintf(talk_path, sizeof talk_path, "%s", model_path);
+        const char *ce = getenv("APERTURE_CODER_MODEL");
+        if (ce && *ce) snprintf(coder_path, sizeof coder_path, "%s", ce);
+        else {
+            const char *sl = strrchr(model_path, '/');
+            int dl = sl ? (int)(sl - model_path) : 1;
+            snprintf(coder_path, sizeof coder_path, "%.*s/%s", dl, sl ? model_path : ".", MODEL_CODER);
+        }
+        if (!exists(coder_path) || !strcmp(coder_path, talk_path)) coder_path[0] = 0;
+        if (coder_mode == 1 && coder_path[0]) {
+            snprintf(model_path, sizeof model_path, "%s", coder_path);
+            on_coder = 1;
+        }
+    }
     /* normally the chat runs in a background server and this process only
      * shows it, so it can be left and resumed (see attach.c) */
     int inner = getenv(ATTACH_INNER_ENV) != NULL;
@@ -1789,6 +1936,8 @@ int main(int argc, char **argv) {
     int voice_ok = voice_open(mdir, voice_why, sizeof voice_why);
     voice_enable(voice_ok && voice);
     if (voice_enabled()) budget -= 300;
+    g_budget = budget;
+    g_device = device;
 
     struct stat mst;
     long file_mb = stat(model_path, &mst) == 0 ? (long)(mst.st_size / (1024 * 1024)) : 0;
@@ -1821,22 +1970,7 @@ int main(int argc, char **argv) {
 
     /* chat: some variety for the insults; precise: for answers built on looked-up reference text,
      * so commands and numbers are copied rather than improvised */
-    c.smpl_chat = llama_sampler_chain_init(llama_sampler_chain_default_params());
-    llama_sampler_chain_add(c.smpl_chat, llama_sampler_init_penalties(llama_vocab_n_tokens(c.vocab), 64, 1.1f, 0.0f, 0.0f));
-    llama_sampler_chain_add(c.smpl_chat, llama_sampler_init_top_k(40));
-    llama_sampler_chain_add(c.smpl_chat, llama_sampler_init_min_p(0.05f, 1));
-    llama_sampler_chain_add(c.smpl_chat, llama_sampler_init_temp(0.6f));
-    llama_sampler_chain_add(c.smpl_chat, llama_sampler_init_dist((uint32_t)time(NULL)));
-    c.smpl_precise = llama_sampler_chain_init(llama_sampler_chain_default_params());
-    llama_sampler_chain_add(c.smpl_precise, llama_sampler_init_penalties(llama_vocab_n_tokens(c.vocab), 64, 1.05f, 0.0f, 0.0f));
-    llama_sampler_chain_add(c.smpl_precise, llama_sampler_init_top_k(20));
-    llama_sampler_chain_add(c.smpl_precise, llama_sampler_init_min_p(0.15f, 1));
-    llama_sampler_chain_add(c.smpl_precise, llama_sampler_init_temp(0.2f));
-    llama_sampler_chain_add(c.smpl_precise, llama_sampler_init_dist((uint32_t)time(NULL) ^ 0x5eed));
-    c.smpl = c.smpl_chat;
-
-    c.tmpl = llama_model_chat_template(c.model, NULL);
-    if (!c.tmpl) c.tmpl = "chatml";
+    make_samplers(&c);
     c.fmt_cap = 16384;
     c.fmt = malloc((size_t)c.fmt_cap);
 
@@ -1908,7 +2042,9 @@ int main(int argc, char **argv) {
         snprintf(core, 128, "%.120s", b ? b + 1 : model_path);
     }
     size_t cl = strlen(core);
-    snprintf(core + cl, sizeof core - cl, " %s", device_note);
+    snprintf(core + cl, sizeof core - cl, " %s%s", device_note,
+             !coder_path[0] ? "" : on_coder ? " (the code core; /model auto lets her switch)"
+                                            : "; the code core takes code questions, /model switches");
 
     srand((unsigned)time(NULL));
     printf("\r\033[K\033[1;33mGLaDOS>\033[0m %s\n", GREETINGS[rand() % 3]);
@@ -2011,12 +2147,25 @@ int main(int argc, char **argv) {
             if (feof(stdin)) break;
             continue;
         }
+        if (!strncmp(msg, "/model", 6) && (!msg[6] || msg[6] == ' ')) {
+            const char *a = msg + 6;
+            while (*a == ' ') a++;
+            if (!coder_path[0]) printf("\033[2m(only one core: make chat CODER=1 adds the code core)\033[0m\n");
+            else if (!strcmp(a, "code") || !strcmp(a, "coder")) { coder_mode = 1; switch_core(&c, 1); }
+            else if (!strcmp(a, "talk") || !strcmp(a, "chat")) { coder_mode = 2; switch_core(&c, 0); }
+            else if (!strcmp(a, "auto")) { coder_mode = 0; printf("\033[2m(the code core answers code questions, the talk core the rest)\033[0m\n"); }
+            else printf("\033[2m(now on the %s core, %s; /model code, /model talk or /model auto)\033[0m\n",
+                        on_coder ? "code" : "talk", coder_mode == 0 ? "switching by itself" : "fixed");
+            continue;
+        }
         if (!strcmp(msg, "/reset")) {
             hist_reset(&h);
             forget_context(&c);
             printf("\033[1;33mGLaDOS>\033[0m Memory wiped. Yours was mostly empty anyway.\n");
             continue;
         }
+
+        pick_core(&c, msg);                   /* code questions go to the code core */
 
         /* look up library names the message mentions, so even the small
          * model answers from the documentation */

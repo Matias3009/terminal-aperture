@@ -94,6 +94,7 @@ outside aperture.
 ```bash
 make chat          # Qwen2.5 1.5B: 1.1 GB download, about 2 GB of RAM
 make chat BIG=1    # Qwen3 4B: 2.5 GB download, about 3.5 GB of RAM, much better, can use the terminal
+make chat BIG=1 CODER=1   # adds Qwen2.5 Coder 7B for code questions (4.7 GB more)
 ```
 
 This optional target downloads [llama.cpp](https://github.com/ggml-org/llama.cpp)
@@ -236,6 +237,31 @@ make voice VOICE=ljspeech   # another US English voice, public domain
   picks one). Piper needs about 300 MB of RAM, taken from the 6 GB limit.
 - The voices are recordings of real readers made for open text-to-speech, not the game's voice:
   it sounds GLaDOS-like, not like GLaDOS.
+
+**The code core.** The talk model is tuned for conversation. `make chat CODER=1` (or `make coder`
+on its own) adds a second model made for programming:
+[Qwen2.5-Coder-7B-Instruct](https://huggingface.co/bartowski/Qwen2.5-Coder-7B-Instruct-GGUF)
+Q4_K_M (4.7 GB download, Apache-2.0, hash checked), saved as `models/chatglad-coder.gguf`.
+
+Only one model is in memory at a time. When you ask about code (a program, a function, a
+compile error, a `.c` or `.py` file...) she switches to the code core; after three messages in a
+row about something else she goes back to the talk core. She is still GLaDOS on both, with the
+same tools and history:
+
+```
+you> why does parser.c crash on empty input?
+  ▸ now on the code core (Qwen2.5 Coder 7B Instruct, on the CPU); she re-reads her notes once
+```
+
+- A switch takes a few seconds to load, and then she re-reads her notes. On a CPU that takes one
+  to several minutes; the thinking line shows how far she is. With a GPU it is quick.
+- `/model` shows which core is on; `/model code` and `/model talk` pin one, `/model auto` lets
+  her switch again. `chatglad --coder` starts on the code core only, `--no-coder` (or
+  `CHATGLAD_CODER=off`) never loads it. `APERTURE_CODER_MODEL` points at another GGUF file.
+- It needs about 5 GB of RAM, inside the 6 GB limit. If it doesn't fit, she says so and stays on
+  the talk core.
+- It works best with `BIG=1`: with the small talk model the tools are off unless you start
+  chatglad with `--tools`.
 
 **GPU or CPU.** By default llama.cpp is built for the CPU only. To use a graphics card:
 

@@ -50,7 +50,8 @@ static const char KNOW_TERMINAL[] =
 "files, diffs, command output) open with a click or /show N; snippets you make open with /snippets and copy "
 "with a click or /copy N, and Ctrl+] v pastes the last copy. /voice turns your voice on or off (make voice "
 "installs it). make chat GPU=vulkan (or cuda, rocm) builds GPU support; chatglad --device cpu|gpu|both "
-"chooses where you run. The input line has history (Up/Down) and cursor keys.\n";
+"chooses where you run. make chat CODER=1 adds a code core (Qwen2.5 Coder 7B) that you switch to for code "
+"questions; /model shows or pins the core. The input line has history (Up/Down) and cursor keys.\n";
 
 static const char KNOW_LINUX[] =
 "LINUX ESSENTIALS. For questions about this computer, use the distribution and init system in the facts above. "

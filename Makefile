@@ -33,6 +33,8 @@ install: aperture
 #                        much better answers, and it can use the terminal
 #   make chat DOCS=0     skip the cppreference download
 #   make chat MAX_RAM=6144   memory limit in MB that chatglad never goes past
+#   make chat CODER=1    also Qwen2.5 Coder 7B (4.7 GB, Apache-2.0): chatglad switches to it
+#                        for code questions and back for talk (make coder fetches it alone)
 #   make chat GPU=vulkan     also build GPU support: vulkan (most cards; needs the Vulkan
 #                        headers, glslc and libvulkan), cuda (NVIDIA, CUDA toolkit) or
 #                        rocm (AMD, ROCm/HIP). chatglad --device cpu|gpu|both picks at run time.
@@ -85,6 +87,15 @@ else
   MODEL         = models/chatglad.gguf
 endif
 
+# the code core (make chat CODER=1, or make coder): chatglad loads it for code tasks
+CODER          ?= 0
+CODER_URL      ?= https://huggingface.co/bartowski/Qwen2.5-Coder-7B-Instruct-GGUF/resolve/main/Qwen2.5-Coder-7B-Instruct-Q4_K_M.gguf
+CODER_SHA256   ?= 1664fccab734674a50763490a8c6931b70e3f2f8ec10031b54806d30e5f956b6
+CODER_MODEL     = models/chatglad-coder.gguf
+ifneq ($(filter 1 yes true,$(CODER)),)
+  CHAT_CODER    = $(CODER_MODEL)
+endif
+
 # offline cppreference (CC-BY-SA 3.0 / GFDL, https://en.cppreference.com), turned into text by refbuild
 REF_URL      ?= https://github.com/PeterFeicht/cppreference-doc/releases/download/v20250209/html-book-20250209.tar.xz
 REF_SHA256   ?= ac50671a1f52d7f0ab0911d14450eb35e8c2f812edd0e426b2cd1e3d9db91d6f
@@ -129,7 +140,7 @@ ifeq ($(UNAME),Darwin)
   LLAMA_CMAKE += -DGGML_METAL=OFF -DGGML_BLAS=OFF -DGGML_ACCELERATE=OFF
 endif
 
-chat: aperture chatglad $(MODEL) $(CHAT_DOCS)
+chat: aperture chatglad $(MODEL) $(CHAT_DOCS) $(CHAT_CODER)
 	@echo "chatglad is ready: start ./aperture and type chatglad"
 
 chat-big:
@@ -225,9 +236,19 @@ $(MODEL):
 	@echo "$(MODEL_SHA256)  $@.part" | $(SHA256) -c - || { echo "model download is corrupt, removing it"; rm -f $@.part; exit 1; }
 	mv $@.part $@
 
+coder: chatglad $(CODER_MODEL)
+	@echo "the code core is ready: chatglad switches to it for code questions"
+
+$(CODER_MODEL):
+	mkdir -p models
+	curl -L --fail --progress-bar -o $@.part $(CODER_URL)
+	@echo "$(CODER_SHA256)  $@.part" | $(SHA256) -c - || { echo "model download is corrupt, removing it"; rm -f $@.part; exit 1; }
+	mv $@.part $@
+
 install-chat: chat install
 	install -Dm755 chatglad $(DESTDIR)$(PREFIX)/bin/chatglad
 	install -Dm644 $(MODEL) $(DESTDIR)$(PREFIX)/share/aperture/$(notdir $(MODEL))
+	if [ -f $(CODER_MODEL) ]; then install -Dm644 $(CODER_MODEL) $(DESTDIR)$(PREFIX)/share/aperture/$(notdir $(CODER_MODEL)); fi
 	if [ -f $(REFERENCE) ]; then install -Dm644 $(REFERENCE) $(DESTDIR)$(PREFIX)/share/aperture/reference.txt; fi
 	if [ -x models/piper/piper ] && [ -e models/voice.onnx ]; then \
 	  mkdir -p $(DESTDIR)$(PREFIX)/share/aperture && cp -r models/piper $(DESTDIR)$(PREFIX)/share/aperture/ && \
@@ -241,4 +262,4 @@ clean:
 distclean: clean
 	rm -rf third_party models
 
-.PHONY: install chat chat-big voice install-chat clean distclean
+.PHONY: install chat chat-big voice coder install-chat clean distclean
