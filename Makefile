@@ -33,13 +33,43 @@ install: aperture
 #                        much better answers, and it can use the terminal
 #   make chat DOCS=0     skip the cppreference download
 #   make chat MAX_RAM=6144   memory limit in MB that chatglad never goes past
+#   make chat GPU=vulkan     also build GPU support: vulkan (most cards; needs the Vulkan
+#                        headers, glslc and libvulkan), cuda (NVIDIA, CUDA toolkit) or
+#                        rocm (AMD, ROCm/HIP). chatglad --device cpu|gpu|both picks at run time.
 
 LLAMA_TAG   ?= b13122
 LLAMA_REPO  ?= https://github.com/ggml-org/llama.cpp
 LLAMA_DIR    = third_party/llama.cpp
-LLAMA_BUILD  = $(LLAMA_DIR)/build
+GPU         ?= 0
+ifneq ($(filter-out 0 no off none cpu,$(GPU)),)
+  LLAMA_BUILD = $(LLAMA_DIR)/build-$(GPU)
+else
+  LLAMA_BUILD = $(LLAMA_DIR)/build
+endif
 LLAMA_LIBS   = $(LLAMA_BUILD)/src/libllama.a $(LLAMA_BUILD)/ggml/src/libggml.a \
-               $(LLAMA_BUILD)/ggml/src/libggml-cpu.a $(LLAMA_BUILD)/ggml/src/libggml-base.a
+               $(LLAMA_BUILD)/ggml/src/libggml-cpu.a
+GPU_CMAKE    =
+GPU_LIBS     =
+ifeq ($(GPU),vulkan)
+  GPU_CMAKE  = -DGGML_VULKAN=ON
+  LLAMA_LIBS += $(LLAMA_BUILD)/ggml/src/ggml-vulkan/libggml-vulkan.a
+  GPU_LIBS   = -lvulkan
+endif
+ifeq ($(GPU),cuda)
+  CUDA_PATH ?= /usr/local/cuda
+  GPU_CMAKE  = -DGGML_CUDA=ON
+  LLAMA_LIBS += $(LLAMA_BUILD)/ggml/src/ggml-cuda/libggml-cuda.a
+  GPU_LIBS   = -L$(CUDA_PATH)/lib64 -L$(CUDA_PATH)/lib64/stubs -lcudart -lcublas -lcublasLt -lcuda
+endif
+ifneq ($(filter rocm hip,$(GPU)),)
+  ROCM_PATH ?= /opt/rocm
+  GPU_CMAKE  = -DGGML_HIP=ON -DCMAKE_C_COMPILER=$(ROCM_PATH)/llvm/bin/clang -DCMAKE_CXX_COMPILER=$(ROCM_PATH)/llvm/bin/clang++
+  LLAMA_LIBS += $(LLAMA_BUILD)/ggml/src/ggml-hip/libggml-hip.a
+  GPU_LIBS   = -L$(ROCM_PATH)/lib -lamdhip64 -lhipblas -lrocblas
+endif
+LLAMA_LIBS  += $(LLAMA_BUILD)/ggml/src/libggml-base.a
+# relink chatglad when GPU= changes (each choice has its own llama.cpp build folder)
+GPU_STAMP   := $(shell echo '$(GPU)' > .gpu.new; cmp -s .gpu.new .gpu || mv -f .gpu.new .gpu; rm -f .gpu.new; echo .gpu)
 
 BIG     ?= 0
 DOCS    ?= 1
@@ -64,13 +94,37 @@ ifneq ($(filter 1 yes true,$(DOCS)),)
   CHAT_DOCS   = $(REFERENCE)
 endif
 
+# her voice (make voice): Piper (MIT, github.com/rhasspy/piper) and one voice from
+# huggingface.co/rhasspy/piper-voices: VOICE=kristin or ljspeech (both public domain).
+# (Voices whose configs were remade for newer Piper releases don't load in this one.)
+VOICE        ?= kristin
+PIPER_REL     = https://github.com/rhasspy/piper/releases/download/2023.11.14-2
+ifeq ($(shell uname -m),aarch64)
+  PIPER_ARCHIVE = piper_linux_aarch64.tar.gz
+  PIPER_SHA256  = fea0fd2d87c54dbc7078d0f878289f404bd4d6eea6e7444a77835d1537ab88eb
+else
+  PIPER_ARCHIVE = piper_linux_x86_64.tar.gz
+  PIPER_SHA256  = a50cb45f355b7af1f6d758c1b360717877ba0a398cc8cbe6d2a7a3a26e225992
+endif
+VOICES_URL    = https://huggingface.co/rhasspy/piper-voices/resolve/main
+ifeq ($(VOICE),ljspeech)
+  VOICE_PATH = en/en_US/ljspeech/medium/en_US-ljspeech-medium
+  VOICE_SHA256 = 6f52a751e2349abe7a76735eb09dc1875298c77ea2342ffd2fef79ff81b87f22
+  VOICE_JSON_SHA256 = 141d612cc0a95ed7efc1ca936b845c2364967f2e9217c5dbfcf69fc4d6c65860
+else
+  VOICE_PATH = en/en_US/kristin/medium/en_US-kristin-medium
+  VOICE_SHA256 = 5849957f929cbf720c258f8458692d6103fff2f0e3d3b19c8259474bb06a18d4
+  VOICE_JSON_SHA256 = 5681426d4aead22195de70531eeeeddb46493cfaffc5764b2ea3db73428b651c
+endif
+VOICE_FILE    = models/voice-$(VOICE).onnx
+
 CXX         ?= c++
 SHA256      := $(shell command -v sha256sum 2>/dev/null || echo "shasum -a 256")
 LLAMA_CMAKE  = -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF \
                -DLLAMA_BUILD_COMMON=OFF -DLLAMA_BUILD_TESTS=OFF -DLLAMA_BUILD_TOOLS=OFF \
                -DLLAMA_BUILD_EXAMPLES=OFF -DLLAMA_BUILD_SERVER=OFF -DLLAMA_BUILD_APP=OFF \
                -DLLAMA_BUILD_UI=OFF -DLLAMA_BUILD_HTML=OFF -DLLAMA_OPENSSL=OFF \
-               -DGGML_OPENMP=OFF -DGGML_NATIVE=ON
+               -DGGML_OPENMP=OFF -DGGML_NATIVE=ON $(GPU_CMAKE)
 ifeq ($(UNAME),Darwin)
   LLAMA_CMAKE += -DGGML_METAL=OFF -DGGML_BLAS=OFF -DGGML_ACCELERATE=OFF
 endif
@@ -81,6 +135,26 @@ chat: aperture chatglad $(MODEL) $(CHAT_DOCS)
 chat-big:
 	$(MAKE) chat BIG=1
 
+voice: chatglad models/piper/piper $(VOICE_FILE)
+	ln -sf voice-$(VOICE).onnx models/voice.onnx
+	ln -sf voice-$(VOICE).onnx.json models/voice.onnx.json
+	@echo "GLaDOS has a voice ($(VOICE)). Try: ./chatglad --say 'Hello, and again, welcome.'"
+
+models/piper/piper:
+	mkdir -p third_party models
+	curl -fL --retry 3 -o third_party/$(PIPER_ARCHIVE) $(PIPER_REL)/$(PIPER_ARCHIVE)
+	echo "$(PIPER_SHA256)  third_party/$(PIPER_ARCHIVE)" | $(SHA256) -c -
+	tar -xzf third_party/$(PIPER_ARCHIVE) -C models
+	touch $@
+
+$(VOICE_FILE):
+	mkdir -p models
+	curl -fL --retry 3 -o $@.part $(VOICES_URL)/$(VOICE_PATH).onnx
+	echo "$(VOICE_SHA256)  $@.part" | $(SHA256) -c -
+	curl -fL --retry 3 -o $@.json $(VOICES_URL)/$(VOICE_PATH).onnx.json
+	echo "$(VOICE_JSON_SHA256)  $@.json" | $(SHA256) -c -
+	mv $@.part $@
+
 $(LLAMA_DIR)/CMakeLists.txt:
 	git clone --depth 1 --branch $(LLAMA_TAG) $(LLAMA_REPO) $(LLAMA_DIR)
 
@@ -89,7 +163,7 @@ $(LLAMA_BUILD)/src/libllama.a: $(LLAMA_DIR)/CMakeLists.txt
 	cmake -S $(LLAMA_DIR) -B $(LLAMA_BUILD) $(LLAMA_CMAKE)
 	cmake --build $(LLAMA_BUILD) --target llama -j
 
-src/chatglad.o: src/chatglad.c src/knowledge.h src/fetch.h src/reference.h src/linuxdoc.h src/games.h src/filetools.h src/webtools.h src/attach.h $(LLAMA_BUILD)/src/libllama.a
+src/chatglad.o: src/chatglad.c src/knowledge.h src/fetch.h src/reference.h src/linuxdoc.h src/games.h src/voice.h src/lineedit.h src/filetools.h src/webtools.h src/attach.h $(LLAMA_BUILD)/src/libllama.a
 	$(CC) $(CFLAGS) -DCHATGLAD_MAX_RAM_MB=$(MAX_RAM) -I$(LLAMA_DIR)/include -I$(LLAMA_DIR)/ggml/include -c -o $@ $<
 
 src/reference.o: src/reference.c src/reference.h src/linuxdoc.h
@@ -111,17 +185,23 @@ src/linuxdoc.inc: data/linux-handbook.txt
 src/linuxdoc.o: src/linuxdoc.c src/linuxdoc.h src/linuxdoc.inc
 	$(CC) $(CFLAGS) -c -o $@ $<
 
-src/games.o: src/games.c src/games.h
+src/games.o: src/games.c src/games.h src/lineedit.h
+	$(CC) $(CFLAGS) -c -o $@ $<
+
+src/voice.o: src/voice.c src/voice.h
+	$(CC) $(CFLAGS) -c -o $@ $<
+
+src/lineedit.o: src/lineedit.c src/lineedit.h
 	$(CC) $(CFLAGS) -c -o $@ $<
 
 CHAT_LIBS =
 ifeq ($(UNAME),Linux)
   CHAT_LIBS += -lutil
 endif
-CHAT_OBJ = src/chatglad.o src/reference.o src/linuxdoc.o src/games.o src/filetools.o src/webtools.o src/attach.o src/fetch.o src/art.o
+CHAT_OBJ = src/chatglad.o src/reference.o src/linuxdoc.o src/games.o src/voice.o src/lineedit.o src/filetools.o src/webtools.o src/attach.o src/fetch.o src/art.o
 
-chatglad: $(CHAT_OBJ) $(LLAMA_BUILD)/src/libllama.a
-	$(CXX) -o $@ $(CHAT_OBJ) $(LLAMA_LIBS) -lm -lpthread $(CHAT_LIBS) $(LDFLAGS)
+chatglad: $(CHAT_OBJ) $(LLAMA_BUILD)/src/libllama.a $(GPU_STAMP)
+	$(CXX) -o $@ $(CHAT_OBJ) $(LLAMA_LIBS) $(GPU_LIBS) -lm -lpthread $(CHAT_LIBS) $(LDFLAGS)
 
 refbuild: src/refbuild.c
 	$(CC) $(CFLAGS) -o $@ $<
@@ -149,12 +229,16 @@ install-chat: chat install
 	install -Dm755 chatglad $(DESTDIR)$(PREFIX)/bin/chatglad
 	install -Dm644 $(MODEL) $(DESTDIR)$(PREFIX)/share/aperture/$(notdir $(MODEL))
 	if [ -f $(REFERENCE) ]; then install -Dm644 $(REFERENCE) $(DESTDIR)$(PREFIX)/share/aperture/reference.txt; fi
+	if [ -x models/piper/piper ] && [ -e models/voice.onnx ]; then \
+	  mkdir -p $(DESTDIR)$(PREFIX)/share/aperture && cp -r models/piper $(DESTDIR)$(PREFIX)/share/aperture/ && \
+	  install -m644 models/voice.onnx $(DESTDIR)$(PREFIX)/share/aperture/voice.onnx && \
+	  install -m644 models/voice.onnx.json $(DESTDIR)$(PREFIX)/share/aperture/voice.onnx.json; fi
 
 clean:
-	rm -f aperture chatglad refbuild $(OBJ) src/chatglad.o src/reference.o src/filetools.o src/webtools.o src/attach.o src/linuxdoc.o src/linuxdoc.inc src/games.o
+	rm -f aperture chatglad refbuild $(OBJ) src/chatglad.o src/reference.o src/filetools.o src/webtools.o src/attach.o src/linuxdoc.o src/linuxdoc.inc src/games.o src/voice.o src/lineedit.o .gpu
 
 # removes the downloaded llama.cpp and model as well
 distclean: clean
 	rm -rf third_party models
 
-.PHONY: install chat chat-big install-chat clean distclean
+.PHONY: install chat chat-big voice install-chat clean distclean

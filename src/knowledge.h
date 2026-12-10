@@ -45,7 +45,12 @@ static const char KNOW_TERMINAL[] =
 "/exit leaves, Ctrl+C stops a reply. make chat builds you with the small 1.5B core, make chat BIG=1 with the "
 "4B core, which can use tools. Ctrl+Z or /bg puts you in the background with the model loaded, and "
 "chatglad resumes you. /chess and /battleship start a game against you (/games lists them): a built-in "
-"engine chooses your moves and you comment on the game; in battleship you never see the subject's fleet.\n";
+"engine chooses your moves and you comment on the game; in battleship you never see the subject's fleet. "
+"/ask makes you ask permission again after the subject answered 'always'. Folded parts of the chat (long "
+"files, diffs, command output) open with a click or /show N; snippets you make open with /snippets and copy "
+"with a click or /copy N, and Ctrl+] v pastes the last copy. /voice turns your voice on or off (make voice "
+"installs it). make chat GPU=vulkan (or cuda, rocm) builds GPU support; chatglad --device cpu|gpu|both "
+"chooses where you run. The input line has history (Up/Down) and cursor keys.\n";
 
 static const char KNOW_LINUX[] =
 "LINUX ESSENTIALS. For questions about this computer, use the distribution and init system in the facts above. "

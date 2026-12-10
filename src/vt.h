@@ -25,6 +25,7 @@ typedef struct {
     uint32_t ch;      /* unicode code point, 0 = blank */
     uint32_t fg, bg;
     uint16_t attr;
+    uint16_t link;    /* clickable part of chatglad's output (OSC 7770;5;N), 0 = none */
 } Cell;
 
 typedef struct {
@@ -67,7 +68,7 @@ struct VT {
     int state;
     int params[32], nparams, param_started;
     char priv, inter;
-    char osc[512];
+    char osc[1 << 16];          /* large enough for an OSC 52 clipboard copy */
     int osc_len;
     uint32_t u8_cp;
     int u8_left;
@@ -75,6 +76,11 @@ struct VT {
     char title[256];
     int bell;                   /* incremented on BEL */
     int ai_speaking;            /* set by chatglad through OSC 7770 */
+    uint16_t link;              /* current clickable id (OSC 7770;5;N) */
+    int mouse_wanted;           /* chatglad wants clicks (OSC 7770;7;1) */
+    char *clip;                 /* last OSC 52 copy, decoded */
+    size_t clip_len;
+    int clip_new;               /* a copy arrived: the UI passes it on */
 
     vt_text_hook on_text;
     vt_reply_hook on_reply;

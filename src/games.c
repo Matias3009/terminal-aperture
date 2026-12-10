@@ -1,6 +1,7 @@
 /* games.c - chess and battleship against GLaDOS (see games.h). */
 #define _POSIX_C_SOURCE 200809L
 #include "games.h"
+#include "lineedit.h"
 
 #include <ctype.h>
 #include <stdio.h>
@@ -18,13 +19,14 @@
 
 static int chance(int percent) { return rand() % 100 < percent; }
 
-/* read a line; 0 at end of input or Ctrl+C */
+/* read a line (arrows and history work, see lineedit.c); 0 at end of input or Ctrl+C */
 static int read_line(const char *prompt, char *buf, size_t cap) {
-    printf("\n" BOLD "%s" OFF " ", prompt);
-    fflush(stdout);
-    if (!fgets(buf, (int)cap, stdin)) {
-        if (!feof(stdin)) clearerr(stdin);         /* Ctrl+C: leave the game, keep the chat */
-        printf("\n");
+    char p[160];
+    snprintf(p, sizeof p, "\n" BOLD "%s" OFF " ", prompt);
+    printf("\n");
+    int r = le_read(p + 1, (int)strlen(prompt) + 1, buf, cap);
+    if (r <= 0) {
+        if (r < 0 && !feof(stdin)) clearerr(stdin);    /* Ctrl+C: leave the game, keep the chat */
         return 0;
     }
     buf[strcspn(buf, "\r\n")] = 0;

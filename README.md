@@ -58,8 +58,12 @@ Everything goes to the program except the `Ctrl+]` prefix:
 | `^]` `m` | mute/unmute the commentary |
 | `^]` `l` | clear the core log |
 | `^]` `[` or `Shift+PgUp` | scrollback (arrows, PgUp/PgDn, `g`/`G`, `q` to leave) |
+| `^]` `v` | paste what chatglad last copied (a snippet, `/copy`) |
 | `^]` `q` | quit |
 | `^]` `^]` | send a literal `^]` |
+
+While chatglad runs, aperture takes the mouse so its clickable parts work, and the wheel
+scrolls back. Hold Shift to select text with the mouse as usual (most terminals).
 
 When the shell exits, press `q` to leave aperture, or `r` / Enter to start a new shell.
 
@@ -116,11 +120,22 @@ other. Then start `./aperture` and type `chatglad`. It refuses to run outside ap
 - Replies stream in character, and the side panel shows the watching eye while the AI talks.
 - `/reset` forgets the conversation, `/exit` or Ctrl+D leaves, Ctrl+C stops a reply or a command,
   Ctrl+Z or `/bg` puts it in the background (see below).
+- The input line edits like a shell: Left/Right move the cursor, Up/Down walk your earlier
+  messages (kept in `~/.config/aperture/chatglad_history`), Home/End, Ctrl+A/E/U/K/W.
+- While she thinks, a line shows that she is busy, for how long, and how much of the text she has
+  read so far: `\ GLaDOS is thinking... 9s (read 256 of 419 tokens, 61%)  Ctrl+C stops`. Replies
+  that took 10 seconds or more end with the time they took.
 
 **Using your computer.** With the big model, GLaDOS has tools, like Claude Code does, and
 uses them to answer you: "what's in this folder?", "why doesn't main.c compile?", "add a
 `--verbose` flag to main.c", "write a Makefile for this project". She calls one tool,
 reads the result and carries on until she can answer.
+
+She is told when a tool is needed: a file or folder you mention is read before she answers, a
+failure is run and its real error read, "make me a program" is built and tested rather than
+pasted, and questions about this computer are checked with a command. When your message clearly
+asks for one of these (in English or Spanish), chatglad also adds a short note to it for her, so
+she looks instead of guessing. Greetings, lore and general explanations need no tool.
 
 | Tool | What it does | Needs your yes |
 |---|---|---|
@@ -132,6 +147,7 @@ reads the result and carries on until she can answer.
 | `run_command` | runs a shell command | yes |
 | `lookup_reference` | reads cppreference, a Linux handbook topic, a man page or your notes | no |
 | `remember` | saves a note to `~/.config/aperture/knowledge.txt` for future chats | no (shown) |
+| `make_snippet` | shows text in its own box for you to copy (see below) | no |
 | `web_search` | searches the web through [FrogFind](https://frogfind.com) | yes |
 | `read_webpage` | reads a search result or any address as text | yes |
 
@@ -143,6 +159,7 @@ reads the result and carries on until she can answer.
 ```
 
 - `y` allows, `n` refuses (she is told), `a` allows every change and command for the rest of the session.
+  Pressed `a` by mistake? `/ask` makes her ask before every change again.
 - `/undo` reverts her last file change (up to 32 of them, newest first; a file she created is removed).
 - Commands run without a keyboard (`sudo`, editors and pagers can't prompt), are stopped after
   60 seconds, and run in the chat's own folder: `cd` is remembered between commands.
@@ -150,7 +167,9 @@ reads the result and carries on until she can answer.
   at most 20 tools per question.
 - `chatglad --no-tools` turns all of this off; `chatglad --tools` turns it on for the small model.
 
-**Writing code.** When she writes or fixes code with the tools, she follows a fixed routine:
+**Writing code.** A new program or project goes in a new, empty folder: she picks a name,
+checks that it doesn't exist yet, creates the files inside it and builds there, instead of
+mixing them with your other files. When she writes or fixes code with the tools, she follows a fixed routine:
 she reads the files first, makes one small edit, builds with warnings on, then tests the
 result with normal and edge-case input, or a tiny `assert()` program for a function. If
 something fails, she reads the first error, fixes its cause and builds again. If the same fix
@@ -180,6 +199,63 @@ when aperture closes, including when the window is closed. Options such as `--sm
 apply when a new chat starts. `chatglad --foreground` runs it the old way.
 
 Read what you approve: a small model can be confidently wrong.
+
+**Clicks and snippets.** Long things are folded in the chat: a file she wants to write, a diff,
+a command's output. The `▸ 40 more lines` line under them is clickable; `/show N` does the
+same by hand. Ask her for something to copy ("give me the command to...", "a snippet of...") and
+she puts it in its own box:
+
+```
+  ┌─ snippet 1: list hidden files
+  │ ls -la
+  └─ [copy] click, or /copy 1   saved as /run/user/1000/chatglad-snippets/1-list-hidden-files.sh
+```
+
+Copying puts the text on the clipboard of the terminal aperture runs in (OSC 52; most
+terminals accept it) and of your desktop (`wl-copy`, `xclip` or `xsel`, if installed).
+`^] v` pastes it inside aperture. Each snippet is also saved as a file in a private temporary
+folder (`$XDG_RUNTIME_DIR/chatglad-snippets`, else `/tmp/chatglad-<uid>/snippets`), which is
+cleared when you reboot. `/snippets` lists them.
+
+**Voice.** `make voice` gives her a voice: it downloads [Piper](https://github.com/rhasspy/piper)
+(2023.11.14-2, MIT, a fast offline text-to-speech program) and a voice, checks their hashes, and
+puts them in `models/`. chatglad then speaks her replies as they stream, through a filter that
+makes the voice flat, metallic and slightly synthetic (comb filter, chorus, a little ring
+modulation, raised pitch). Code, commands, paths and symbols are not read aloud.
+
+```bash
+make voice                  # kristin (US English, public domain)
+make voice VOICE=ljspeech   # another US English voice, public domain
+```
+
+- `/voice` turns it on or off, `/voice fx 0` to `3` sets the filter (0 = plain voice, 2 = default).
+- `chatglad --no-voice` starts silent. `APERTURE_VOICE=off` disables it, or points at another
+  Piper `.onnx` voice. `APERTURE_VOICE_FX=3` sets the filter.
+- `chatglad --say "Hello, test subject." --wav out.wav` speaks (or saves) a line and exits.
+- Audio plays through `pw-play`, `paplay` or `aplay`, whichever is installed (`APERTURE_PLAYER`
+  picks one). Piper needs about 300 MB of RAM, taken from the 6 GB limit.
+- The voices are recordings of real readers made for open text-to-speech, not the game's voice:
+  it sounds GLaDOS-like, not like GLaDOS.
+
+**GPU or CPU.** By default llama.cpp is built for the CPU only. To use a graphics card:
+
+```bash
+make chat GPU=vulkan    # most cards (AMD, Intel, NVIDIA); needs Vulkan headers, glslc and libvulkan
+make chat GPU=cuda      # NVIDIA, with the CUDA toolkit (CUDA_PATH=/usr/local/cuda)
+make chat GPU=rocm      # AMD, with ROCm/HIP (ROCM_PATH=/opt/rocm)
+```
+
+Then choose where the model runs each time:
+
+| | |
+|---|---|
+| `chatglad --device both` (default with a GPU) | as many layers as fit in free video memory, the rest on the CPU |
+| `chatglad --device gpu` | everything on the GPU |
+| `chatglad --device cpu` | CPU only, as without `GPU=` |
+
+`CHATGLAD_DEVICE=cpu` does the same as the option. The start-up line says where the model runs.
+On the GPU the 6 GB RAM limit is not applied (graphics drivers reserve large memory areas).
+The GPU builds could not be tested where this was written (no graphics card), so report problems.
 
 **Games.** Type `/chess` or `/battleship` (or just "let's play chess"); `/games` lists them.
 

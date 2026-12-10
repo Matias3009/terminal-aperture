@@ -92,6 +92,8 @@ typedef struct {
 
     int prefix;                    /* ^] was pressed */
     int scroll_mode, offset;       /* scrollback view */
+    int mouse_on;                  /* clicks captured (only while chatglad asks for them) */
+    char *clip;                    /* chatglad's last copy, pasted with ^] v */
 
     Art art;
     ArtShape art_override;
@@ -852,6 +854,7 @@ static void draw(void) {
 
 /* ---- keyboard ------------------------------------------------------------ */
 
+static void paste_clip(void);
 static void send_str(const char *s) { write_all(s, strlen(s)); }
 
 static int modifier_key(int key, char *out, size_t cap) {
@@ -945,6 +948,7 @@ static void prefix_command(wint_t ch, int is_key) {
         log_push(&A.log, t, 1, A.log.muted ? "commentary muted. it will be noted." : "commentary resumed");
         break;
     case 'l': log_clear(&A.log); break;
+    case 'v': paste_clip(); break;
     case '[': enter_scroll(); break;
     case 'q': A.running = 0; break;
     case CTRL_RBRACKET: send_char(CTRL_RBRACKET); break;
@@ -976,6 +980,73 @@ static void scroll_key(wint_t ch, int is_key) {
     }
 }
 
+/* ---- clicks and copies from chatglad --------------------------------------- */
+
+static void update_mouse(void) {
+    if (A.vt->mouse_wanted == A.mouse_on) return;
+    A.mouse_on = A.vt->mouse_wanted;
+    mmask_t m = 0;
+    if (A.mouse_on) {
+        m = BUTTON1_PRESSED | BUTTON1_CLICKED;
+#ifdef BUTTON5_PRESSED
+        m |= BUTTON4_PRESSED | BUTTON5_PRESSED;
+#endif
+    }
+    mousemask(m, NULL);
+    mouseinterval(0);
+}
+
+static void handle_mouse(void) {
+    MEVENT ev;
+    if (getmouse(&ev) != OK) return;
+#ifdef BUTTON5_PRESSED
+    if (ev.bstate & BUTTON4_PRESSED) { if (!A.vt->alt_active) { A.offset = CLAMP(A.offset + 3, 0, A.vt->sb_len); A.scroll_mode = A.offset > 0; } return; }
+    if (ev.bstate & BUTTON5_PRESSED) { A.offset = CLAMP(A.offset - 3, 0, A.vt->sb_len); A.scroll_mode = A.offset > 0; return; }
+#endif
+    if (!(ev.bstate & (BUTTON1_PRESSED | BUTTON1_CLICKED))) return;
+    int r = ev.y - A.ty, c = ev.x - A.tx;
+    if (r < 0 || r >= A.trows || c < 0 || c >= A.tcols) return;
+    const Cell *row = vt_view_row(A.vt, A.offset, r);
+    if (!row || !row[c].link) return;
+    char seq[32];
+    int n = snprintf(seq, sizeof seq, "\033[7770;%u~", (unsigned)row[c].link);
+    write_all(seq, (size_t)n);
+}
+
+static void pass_clipboard(void) {
+    if (!A.vt->clip_new) return;
+    A.vt->clip_new = 0;
+    free(A.clip);
+    A.clip = A.vt->clip ? strdup(A.vt->clip) : NULL;
+    if (!A.clip) return;
+    /* hand it to the real terminal too (OSC 52), for pasting in other programs */
+    static const char B[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    size_t n = strlen(A.clip), o = 0;
+    char *enc = malloc(n / 3 * 4 + 8);
+    if (enc) {
+        const unsigned char *p = (const unsigned char *)A.clip;
+        for (size_t i = 0; i < n; i += 3) {
+            unsigned v = p[i] << 16 | (i + 1 < n ? p[i + 1] << 8 : 0) | (i + 2 < n ? p[i + 2] : 0);
+            enc[o++] = B[v >> 18 & 63];
+            enc[o++] = B[v >> 12 & 63];
+            enc[o++] = i + 1 < n ? B[v >> 6 & 63] : '=';
+            enc[o++] = i + 2 < n ? B[v & 63] : '=';
+        }
+        enc[o] = 0;
+        printf("\033]52;c;%s\007", enc);
+        fflush(stdout);
+        free(enc);
+    }
+    log_push(&A.log, elapsed(), 1, "copied %zu bytes. ^] v pastes them here.", n);
+}
+
+static void paste_clip(void) {
+    if (!A.clip) { log_push(&A.log, elapsed(), 1, "nothing copied yet."); return; }
+    if (A.vt->bracketed_paste) send_str("\033[200~");
+    send_str(A.clip);
+    if (A.vt->bracketed_paste) send_str("\033[201~");
+}
+
 static void handle_input(void) {
     wint_t ch;
     int r;
@@ -987,6 +1058,7 @@ static void handle_input(void) {
         A.next_idle = t + 150;
 
         if (is_key && ch == KEY_RESIZE) { apply_size(); continue; }
+        if (is_key && ch == KEY_MOUSE) { handle_mouse(); continue; }
         if (A.booting) { boot_finish(); continue; }
         if (A.prefix) { prefix_command(ch, is_key); continue; }
         if (!is_key && ch == CTRL_RBRACKET) { A.prefix = 1; continue; }
@@ -1117,6 +1189,8 @@ int main(int argc, char **argv) {
 
         handle_input();
         if (A.master >= 0 && nfds == 2 && (fds[1].revents & (POLLIN | POLLHUP | POLLERR))) read_pty();
+        update_mouse();
+        pass_clipboard();
 
         t = elapsed();
         if (A.booting) boot_step(t);

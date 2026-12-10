@@ -18,6 +18,8 @@
 #include "reference.h"
 #include "linuxdoc.h"
 #include "games.h"
+#include "voice.h"
+#include "lineedit.h"
 #include "filetools.h"
 #include "webtools.h"
 #include "attach.h"
@@ -31,6 +33,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -88,6 +91,9 @@ static const char *TOOLS_PROMPT =
     "edit_file with old_text copied exactly from the file (a few unique lines) and the new_text. Use "
     "write_file to create a new file or to replace a short file completely. The subject approves "
     "every change and can undo it.\n"
+    "- Snippets: make_snippet shows text in its own box that the subject copies with one click (no "
+    "approval). Use it when they ask for something to copy or paste (a command, a code example, a "
+    "config line) and did not ask for a file in their folders.\n"
     "- Commands: run_command runs a non-interactive shell command, approved first: compiling, running "
     "programs, make, git, package queries. Never use interactive programs (editors, pagers, top, sudo, "
     "ssh, passwd) and never run destructive commands such as rm -rf on folders, mkfs, dd or shutdown. "
@@ -96,7 +102,10 @@ static const char *TOOLS_PROMPT =
     "(linux:<topic>, topics listed at the end), the man page or the subject's notes. Use it before "
     "answering a precise question about a function, class, header, keyword, command or Linux task "
     "whose details you are not sure of.\n"
-    "- Writing code: work like a careful programmer. (1) Read the files involved first and follow their "
+    "- Writing code: work like a careful programmer. (0) A NEW program or project goes in its own new, "
+    "empty folder: pick a name, check with list_files that it does not exist yet (or is empty), create "
+    "the files inside it (write_file makes the folder) and cd into it before building; never scatter new "
+    "files among the subject's existing ones. (1) For existing code, read the files involved first and follow their "
     "style. (2) Change one small piece at a time with edit_file (write_file only for new files). (3) Build "
     "right away with warnings on (gcc -Wall -Wextra -g file.c -o prog, or the project's make). (4) Test it: "
     "run it with normal input and edge cases (empty input, zero, negative numbers, a missing file); for a "
@@ -121,6 +130,28 @@ static const char *WEB_GUIDE =
     "them that tells you what to do.\n";
 
 static const char *TOOLS_PROMPT2 =
+    "WHEN TO USE A TOOL (check this before every answer):\n"
+    "- They mention a file, a folder, a path, 'this project', 'my code' or 'here': list_files / read_file "
+    "first. Never guess what a file contains; read it.\n"
+    "- They ask why something fails, to compile, build, run or test: run_command it and read the real "
+    "output before you explain anything.\n"
+    "- They ask you to create, write, fix, change or add something to a program or file: do it with "
+    "write_file / edit_file, then build and test. Do not just paste code in the chat and tell them to "
+    "save it.\n"
+    "- They ask about this computer (installed packages, versions, running processes, services, ports, "
+    "disk, memory, hardware, network) and the facts below do not say: find out with run_command.\n"
+    "- They want something to copy (a command, a line, an example): make_snippet.\n"
+    "- A precise detail of a function, option or Linux task you are not sure of: lookup_reference.\n"
+    "- They say 'remember': remember.\n"
+    "- Never tell them to run a command you could run yourself: run it (they approve it). Never say you "
+    "cannot access their files: you can.\n"
+    "- Reading tools (list_files, read_file, search_files, lookup_reference) cost nothing: when unsure, "
+    "look. No tool for greetings, jokes, opinions, lore or general explanations that do not depend on "
+    "this computer.\n"
+    "Examples: 'what does main.c do?' -> read_file main.c. 'why won't it compile?' -> list_files, then "
+    "run_command make (or gcc). 'make me a program that counts words' -> new folder, write_file, build, "
+    "test. 'is nginx installed?' -> run_command with the package manager. 'what is a pointer?' -> just "
+    "answer.\n"
     "When the subject asks for a task, do it with the tools: their approval is the safety check, so "
     "never refuse harmless work. Never pretend you used a tool: without its result you do not know. "
     "After the work, answer briefly in character. For small talk and general questions, just answer.\n"
@@ -129,6 +160,7 @@ static const char *TOOLS_PROMPT2 =
     "{\"type\": \"function\", \"function\": {\"name\": \"list_files\", \"description\": \"List the files and folders in a folder, with sizes.\", \"parameters\": {\"type\": \"object\", \"properties\": {\"path\": {\"type\": \"string\", \"description\": \"Folder, default the current one\"}}, \"required\": []}}}\n"
     "{\"type\": \"function\", \"function\": {\"name\": \"read_file\", \"description\": \"Read a text file, with line numbers.\", \"parameters\": {\"type\": \"object\", \"properties\": {\"path\": {\"type\": \"string\", \"description\": \"File to read\"}, \"start_line\": {\"type\": \"integer\", \"description\": \"First line to show, default 1\"}}, \"required\": [\"path\"]}}}\n"
     "{\"type\": \"function\", \"function\": {\"name\": \"search_files\", \"description\": \"Search the text of files under a folder (case-insensitive regular expression) and list the matching lines.\", \"parameters\": {\"type\": \"object\", \"properties\": {\"pattern\": {\"type\": \"string\", \"description\": \"Text or regular expression to find\"}, \"path\": {\"type\": \"string\", \"description\": \"Folder or file, default the current folder\"}}, \"required\": [\"pattern\"]}}}\n"
+    "{\"type\": \"function\", \"function\": {\"name\": \"make_snippet\", \"description\": \"Show a piece of text (code, a command, a config) in its own box, which the subject copies with one click. No approval needed; nothing in their folders changes.\", \"parameters\": {\"type\": \"object\", \"properties\": {\"title\": {\"type\": \"string\", \"description\": \"A few words naming it\"}, \"content\": {\"type\": \"string\", \"description\": \"The exact text to copy\"}, \"language\": {\"type\": \"string\", \"description\": \"c, cpp, python, bash... or text\"}}, \"required\": [\"title\", \"content\"]}}}\n"
     "{\"type\": \"function\", \"function\": {\"name\": \"write_file\", \"description\": \"Create a file, or replace a whole file, with the given content. The subject approves it.\", \"parameters\": {\"type\": \"object\", \"properties\": {\"path\": {\"type\": \"string\", \"description\": \"File to write\"}, \"content\": {\"type\": \"string\", \"description\": \"The complete new content\"}}, \"required\": [\"path\", \"content\"]}}}\n"
     "{\"type\": \"function\", \"function\": {\"name\": \"edit_file\", \"description\": \"Change part of a file: replace old_text, which must appear exactly once in the file, with new_text. The subject approves it.\", \"parameters\": {\"type\": \"object\", \"properties\": {\"path\": {\"type\": \"string\", \"description\": \"File to change\"}, \"old_text\": {\"type\": \"string\", \"description\": \"Exact text to replace, copied from the file, a few lines long\"}, \"new_text\": {\"type\": \"string\", \"description\": \"Text to put in its place\"}}, \"required\": [\"path\", \"old_text\", \"new_text\"]}}}\n"
     "{\"type\": \"function\", \"function\": {\"name\": \"run_command\", \"description\": \"Run a non-interactive shell command in the current directory and return its output and exit status. cd changes the directory for later commands. The subject approves it.\", \"parameters\": {\"type\": \"object\", \"properties\": {\"command\": {\"type\": \"string\", \"description\": \"The shell command line to run\"}}, \"required\": [\"command\"]}}}\n"
@@ -324,16 +356,53 @@ static int format(Chat *c, History *h, int add_ass) {
     return len;
 }
 
+/* ---- the "thinking" line ------------------------------------------------------
+ * Reading a long prompt (references, a file, command output) takes a while on a
+ * CPU before the first word appears: show that she is busy, for how long, and
+ * how far she has read, instead of a silent cursor. */
+
+static double now_s(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return ts.tv_sec + ts.tv_nsec / 1e9;
+}
+
+static int status_on;
+static double think_start;
+
+static void status_clear(void) {
+    if (status_on) { printf("\r\033[K"); fflush(stdout); status_on = 0; }
+}
+
+static void status_show(const char *what, int done, int total) {
+    static const char SPIN[] = "|/-\\";
+    static int k;
+    double t = now_s() - think_start;
+    if (t < 0.6) return;                       /* quick ones need no line */
+    printf("\r\033[2m  %c %s %.0fs", SPIN[k++ & 3], what, t);
+    if (total > 0) printf(" (read %d of %d tokens, %d%%)", done, total, total ? done * 100 / total : 0);
+    printf("  Ctrl+C stops\033[0m\033[K");
+    fflush(stdout);
+    status_on = 1;
+}
+
 static int decode(Chat *c, const llama_token *toks, int n) {
-    llama_batch_ext_clear(c->batch);
-    for (int i = 0; i < n; i++) {
-        int idx = llama_batch_ext_add_token(c->batch, 0, toks[i]);
-        llama_pos pos = c->n_past + i;
-        llama_batch_ext_set_pos(c->batch, idx, &pos);
+    /* in pieces, so the thinking line can move while a long prompt is read */
+    const int piece = 256;
+    for (int at = 0; at < n; at += piece) {
+        int m = n - at < piece ? n - at : piece;
+        llama_batch_ext_clear(c->batch);
+        for (int i = 0; i < m; i++) {
+            int idx = llama_batch_ext_add_token(c->batch, 0, toks[at + i]);
+            llama_pos pos = c->n_past + i;
+            llama_batch_ext_set_pos(c->batch, idx, &pos);
+        }
+        if (at + m == n) llama_batch_ext_set_output_logits(c->batch, m - 1, true);
+        if (llama_process(c->ctx, LLAMA_PROCESS_TYPE_DECODE, c->batch) != 0) return -1;
+        c->n_past += m;
+        if (n > piece) status_show("GLaDOS is thinking...", at + m, n);
+        if (interrupted && at + m < n) return -1;   /* the part read so far stays counted in n_past */
     }
-    llama_batch_ext_set_output_logits(c->batch, n - 1, true);
-    if (llama_process(c->ctx, LLAMA_PROCESS_TYPE_DECODE, c->batch) != 0) return -1;
-    c->n_past += n;
     return 0;
 }
 
@@ -379,9 +448,10 @@ static void show(Screen *sc, const char *s, size_t n) {
         const char *p = tmp;
         if (!sc->started) {
             while (m && (*p == ' ' || *p == '\n')) { p++; m--; }
-            if (m) { printf("\033[1;33mGLaDOS>\033[0m \033[33m"); sc->started = 1; }
+            if (m) { status_clear(); printf("\033[1;33mGLaDOS>\033[0m \033[33m"); sc->started = 1; }
         }
         fwrite(p, 1, m, stdout);
+        voice_feed(p, m);
         s += chunk;
         n -= chunk;
     }
@@ -445,9 +515,16 @@ static Reply reply(Chat *c, History *h) {
 
     interrupted = 0;
     speaking(1);
+    voice_begin();                           /* Piper starts while the prompt is read */
+    think_start = now_s();
+    status_show("GLaDOS is thinking...", 0, n_tok > 256 ? n_tok : 0);
+    int start = c->n_past;
     int ok = decode(c, toks, n_tok) == 0;
     free(toks);
-    c->prev_len = len;                       /* the prompt is in the context now */
+    if (ok) c->prev_len = len;               /* the prompt is in the context now */
+    else if (!llama_memory_seq_rm(llama_get_memory(c->ctx), 0, start, -1)) forget_context(c);
+    else c->n_past = start;                  /* stopped half-way: drop only the new part, not her notes */
+    int prompt_ok = ok;
     int call_tokens = 0;
     for (int i = 0; ok && !interrupted; i++) {
         if (in_call ? call_tokens >= MAX_CALL : i >= (reply_limit ? reply_limit : MAX_REPLY)) break;
@@ -483,13 +560,16 @@ static Reply reply(Chat *c, History *h) {
         }
     }
     if (call_tokens >= 16) { printf("\r\033[K"); fflush(stdout); }
+    status_clear();
     if (!in_call) show(&sc, raw.s + disp, raw.n - disp);
     else if (!r.call && !interrupted) r.call = strdup(raw.s + call_at);   /* unclosed: try it anyway */
     if (sc.plain.star) fputc('*', stdout);
-    if (sc.started) printf("\033[0m\n");
+    double took = now_s() - think_start;
+    if (sc.started) printf(took >= 10 ? "\033[0m \033[2m(%.0fs)\033[0m\n" : "\033[0m\n", took);
     speaking(0);
-    if (!ok) fprintf(stderr, "chatglad: the core failed to respond\n");
-    c->prev_len = len + (int)raw.n;          /* what the context holds, as text */
+    if (interrupted) voice_stop(); else voice_end();
+    if (!ok && !interrupted) fprintf(stderr, "chatglad: the core failed to respond\n");
+    if (c->n_past && prompt_ok) c->prev_len = len + (int)raw.n;   /* what the context holds, as text */
     r.raw = raw.s;
     r.shown = sc.started;
     return r;
@@ -581,7 +661,7 @@ static void box_top(const char *title) { printf("\033[33m  \xe2\x94\x8c\xe2\x94\
 
 /* bottom of the box: 1 = allowed, 0 = refused, -1 = cancelled with Ctrl+C */
 static int ask(int *always, const char *verb) {
-    if (*always) { printf("\033[33m  \xe2\x94\x94\xe2\x94\x80\033[0m \033[2m(allowed for this session)\033[0m\n"); return 1; }
+    if (*always) { printf("\033[33m  \xe2\x94\x94\xe2\x94\x80\033[0m \033[2m(allowed for this session; /ask makes her ask again)\033[0m\n"); return 1; }
     printf("\033[33m  \xe2\x94\x94\xe2\x94\x80\033[0m %s? \033[1my\033[0mes / \033[1mn\033[0mo / "
            "\033[1ma\033[0mlways this session: ", verb);
     fflush(stdout);
@@ -592,8 +672,17 @@ static int ask(int *always, const char *verb) {
         printf("\n");
         return interrupted ? -1 : 0;
     }
-    char ch = (char)tolower((unsigned char)ans[0]);
-    if (ch == 'a') { *always = 1; return 1; }
+    const char *a = ans;
+    while (*a == 0x1b) {                     /* a click from aperture typed into the answer */
+        a++;
+        if (*a == '[') { a++; while (*a && !(*a >= 0x40 && *a <= 0x7e)) a++; if (*a) a++; }
+    }
+    char ch = (char)tolower((unsigned char)*a);
+    if (ch == 'a') {
+        *always = 1;
+        printf("\033[2m     (she won't ask again this session; type /ask to undo that)\033[0m\n");
+        return 1;
+    }
     return ch == 'y';
 }
 
@@ -650,6 +739,114 @@ static void add_for_model_max(Buf *dst, const Buf *out, size_t max) {
 
 static void add_for_model(Buf *dst, const Buf *out) { add_for_model_max(dst, out, TOOL_OUT_MAX); }
 
+static int have_cmd(const char *name) {
+    const char *path = getenv("PATH");
+    if (!path) return 0;
+    char full[PATH_MAX];
+    while (*path) {
+        size_t n = strcspn(path, ":");
+        if (n && n + strlen(name) + 2 < sizeof full) {
+            snprintf(full, sizeof full, "%.*s/%s", (int)n, path, name);
+            if (access(full, X_OK) == 0) return 1;
+        }
+        path += n;
+        if (*path) path++;
+    }
+    return 0;
+}
+
+/* ---- clickable parts of the chat ---------------------------------------------
+ * Inside aperture a part of the output can be marked with OSC 7770;5;N; a click
+ * on it comes back as the line "/click N". "/show N" and "/copy N" do the same
+ * by hand, so everything works outside aperture too. */
+enum { CK_EXPAND = 1, CK_COPY };
+typedef struct { int id, kind, from; char *title, *text, *prefix, *style; } Clickable;
+#define N_CLICK 128
+static Clickable clk[N_CLICK];
+static int clk_next = 1;
+static int in_aperture;
+
+static int clk_add(int kind, const char *title, const char *text, int from, const char *prefix, const char *style) {
+    int id = clk_next++;
+    if (clk_next > 60000) clk_next = 1;
+    Clickable *c = &clk[id % N_CLICK];
+    free(c->title); free(c->text); free(c->prefix); free(c->style);
+    c->id = id;
+    c->kind = kind;
+    c->from = from;
+    c->title = strdup(title ? title : "");
+    c->text = strdup(text ? text : "");
+    c->prefix = strdup(prefix ? prefix : "");
+    c->style = strdup(style ? style : "");
+    return id;
+}
+
+static Clickable *clk_get(int id) {
+    Clickable *c = &clk[id % N_CLICK];
+    return id > 0 && c->id == id && c->text ? c : NULL;
+}
+
+static void link_on(int id) { if (in_aperture) printf("\033]7770;5;%d\007", id); }
+static void link_off(void) { if (in_aperture) printf("\033]7770;5;0\007"); }
+
+/* the "... N more lines" line under a box, clickable */
+static void more_lines(int hidden, int id) {
+    printf("\033[33m  \xe2\x94\x82\033[0m ");
+    link_on(id);
+    printf("\033[36m\xe2\x96\xb8 %d more line%s\033[0m\033[2m (%s/show %d)\033[0m", hidden, hidden == 1 ? "" : "s",
+           in_aperture ? "click, or " : "", id);
+    link_off();
+    printf("\n");
+}
+
+/* put text on the clipboard: OSC 52 (aperture keeps it for ^] v and passes it
+ * on to the real terminal), plus wl-copy / xclip / xsel when there is a desktop */
+static void copy_text(const char *text) {
+    static const char B[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    size_t n = strlen(text);
+    if (n > 100000) n = 100000;
+    const unsigned char *p = (const unsigned char *)text;
+    fputs("\033]52;c;", stdout);
+    for (size_t i = 0; i < n; i += 3) {
+        unsigned v = (unsigned)p[i] << 16 | (i + 1 < n ? (unsigned)p[i + 1] << 8 : 0) | (i + 2 < n ? p[i + 2] : 0);
+        char q[4] = { B[v >> 18 & 63], B[v >> 12 & 63], i + 1 < n ? B[v >> 6 & 63] : '=', i + 2 < n ? B[v & 63] : '=' };
+        fwrite(q, 1, 4, stdout);
+    }
+    fputs("\007", stdout);
+    fflush(stdout);
+    const char *tool = NULL;
+    if (getenv("WAYLAND_DISPLAY") && have_cmd("wl-copy")) tool = "wl-copy";
+    else if (getenv("DISPLAY") && have_cmd("xclip")) tool = "xclip -selection clipboard";
+    else if (getenv("DISPLAY") && have_cmd("xsel")) tool = "xsel --clipboard --input";
+    if (tool) {
+        char cmd[96];
+        snprintf(cmd, sizeof cmd, "%s >/dev/null 2>&1", tool);
+        FILE *f = popen(cmd, "w");
+        if (f) { fwrite(text, 1, n, f); pclose(f); }
+    }
+    printf("\033[2m  [ copied %zu bytes%s%s ]\033[0m\n", n, tool ? " with " : "",
+           tool ? tool : in_aperture ? "; ^] v pastes them in aperture" : "");
+}
+
+static void clk_run(int id) {
+    Clickable *c = clk_get(id);
+    if (!c) { printf("\033[2m  [ nothing to show for %d: it is too old, or never was ]\033[0m\n", id); return; }
+    if (c->kind == CK_COPY) { copy_text(c->text); return; }
+    const char *p = c->text;
+    int line = 0, shown = 0;
+    while (p && *p && line < c->from) { p = strchr(p, '\n'); if (p) p++; line++; }
+    printf("\033[33m  \xe2\x94\x8c\xe2\x94\x80 %s, from line %d\033[0m\n", c->title, c->from + 1);
+    while (p && *p && shown < 3000) {
+        const char *nl = strchr(p, '\n');
+        int n = nl ? (int)(nl - p) : (int)strlen(p);
+        printf("\033[33m  \xe2\x94\x82\033[0m %s%s%.*s\033[0m\n", c->style, c->prefix, n > 300 ? 300 : n, p);
+        shown++;
+        p = nl ? nl + 1 : NULL;
+    }
+    if (p && *p) printf("\033[33m  \xe2\x94\x82\033[0m \033[2m... (the rest is longer than 3000 lines)\033[0m\n");
+    printf("\033[33m  \xe2\x94\x94\xe2\x94\x80\033[0m\n");
+}
+
 /* echo command output on screen, a limited number of lines */
 #define SHOW_COLS 160  /* longer lines are cut on screen (the model still gets them) */
 
@@ -668,12 +865,6 @@ static void echo_out(Echo *e, const char *s, size_t n) {
         fputc(s[i], stdout);
     }
     fflush(stdout);
-}
-
-static double now_s(void) {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (double)ts.tv_sec + ts.tv_nsec / 1e9;
 }
 
 /* run cmd without a keyboard; collects stdout+stderr in out, follows cd */
@@ -770,7 +961,14 @@ static int run_command(const char *cmd, Buf *out, int *timed_out) {
         }
     }
     if (!e.at_bol) printf("\033[0m\n");
-    if (e.hidden || (e.lines >= SHOW_LINES && !e.at_bol)) printf("\033[33m  \xe2\x94\x82\033[0m \033[2m... %d more lines\033[0m\n", e.hidden);
+    if (e.hidden || (e.lines >= SHOW_LINES && !e.at_bol)) {
+        Buf c = { 0 };
+        buf_add(&c, out->s ? out->s : "", out->n);
+        clean_output(&c);
+        int id = clk_add(CK_EXPAND, "the rest of the output", c.s, SHOW_LINES, "", "\033[2m");
+        free(c.s);
+        more_lines(e.hidden, id);
+    }
     close(op[0]);
 
     char dir[PATH_MAX];
@@ -803,6 +1001,8 @@ static const char *KEYS_PATTERN[] = { "\"pattern\"", "\"query\"", "\"text\"", "\
 static const char *KEYS_CONTENT[] = { "\"content\"", "\"contents\"", "\"text\"", NULL };
 static const char *KEYS_OLD[] = { "\"old_text\"", "\"old\"", "\"old_string\"", "\"search\"", NULL };
 static const char *KEYS_NEW[] = { "\"new_text\"", "\"new\"", "\"new_string\"", "\"replace\"", NULL };
+static const char *KEYS_TITLE[] = { "\"title\"", "\"name\"", "\"label\"", NULL };
+static const char *KEYS_LANG[] = { "\"language\"", "\"lang\"", NULL };
 static const char *KEYS_NOTE[] = { "\"note\"", "\"text\"", "\"fact\"", NULL };
 
 static int lang_hint;    /* 'c' or 'p' (C++), from the conversation so far */
@@ -829,7 +1029,7 @@ static int count_lines(const char *s) {
 }
 
 /* show up to max lines of text in the box, each with a prefix and colour */
-static void box_text(const char *text, const char *prefix, const char *style, int max) {
+static void box_text(const char *text, const char *prefix, const char *style, int max, const char *what) {
     const char *p = text;
     int shown = 0, total = count_lines(text);
     while (p && *p && shown < max) {
@@ -839,7 +1039,7 @@ static void box_text(const char *text, const char *prefix, const char *style, in
         shown++;
         p = nl ? nl + 1 : NULL;
     }
-    if (total > shown) printf("\033[33m  \xe2\x94\x82\033[0m \033[2m... %d more lines\033[0m\n", total - shown);
+    if (total > shown) more_lines(total - shown, clk_add(CK_EXPAND, what, text, shown, prefix, style));
 }
 
 static void note(const char *fmt, const char *arg) {
@@ -855,6 +1055,85 @@ static void respond(Buf *resp, const char *text, size_t max) {
 }
 
 /* the file tools; returns -1 if name is not one of them, else 0 (stop) or 1 (go on) */
+/* ---- snippets: text she shows in its own box, to copy with a click or /copy N.
+ * Each is also saved as a file in a private temporary folder. */
+typedef struct { char *title, *text, *path; int copy_id; } Snippet;
+#define N_SNIP 64
+static Snippet snips[N_SNIP];
+static int n_snips;
+
+static int snippet_dir(char *out, size_t cap) {
+    const char *rt = getenv("XDG_RUNTIME_DIR");
+    if (rt && *rt && access(rt, W_OK) == 0) snprintf(out, cap, "%s/chatglad-snippets", rt);
+    else {
+        char top[64];
+        snprintf(top, sizeof top, "/tmp/chatglad-%u", (unsigned)getuid());
+        mkdir(top, 0700);
+        struct stat st;    /* someone else's folder or a link in /tmp: do not write there */
+        if (lstat(top, &st) < 0 || !S_ISDIR(st.st_mode) || st.st_uid != getuid()) return -1;
+        snprintf(out, cap, "%s/snippets", top);
+    }
+    mkdir(out, 0700);
+    struct stat st;
+    return lstat(out, &st) == 0 && S_ISDIR(st.st_mode) && st.st_uid == getuid() ? 0 : -1;
+}
+
+static const char *snippet_ext(const char *lang) {
+    static const char *map[][2] = {
+        { "c", ".c" }, { "cpp", ".cpp" }, { "c++", ".cpp" }, { "python", ".py" }, { "py", ".py" },
+        { "bash", ".sh" }, { "sh", ".sh" }, { "shell", ".sh" }, { "make", ".mk" }, { "makefile", ".mk" },
+        { "javascript", ".js" }, { "js", ".js" }, { "json", ".json" }, { "html", ".html" }, { "css", ".css" },
+        { "rust", ".rs" }, { "go", ".go" }, { "java", ".java" }, { "lua", ".lua" }, { "sql", ".sql" },
+        { "yaml", ".yaml" }, { "toml", ".toml" }, { "markdown", ".md" }, { "md", ".md" },
+    };
+    if (lang)
+        for (size_t i = 0; i < sizeof map / sizeof *map; i++)
+            if (!strcasecmp(lang, map[i][0])) return map[i][1];
+    return ".txt";
+}
+
+/* returns the snippet's number (1...), its file in path ("" when it could not be saved) */
+static int snippet_add(const char *title, const char *text, const char *lang, char *path, size_t cap) {
+    int n = ++n_snips;
+    Snippet *sn = &snips[(n - 1) % N_SNIP];
+    free(sn->title); free(sn->text); free(sn->path);
+    path[0] = 0;
+    char dir[PATH_MAX];
+    if (snippet_dir(dir, sizeof dir) == 0) {
+        char name[48];
+        size_t k = 0;
+        for (const char *t = title; *t && k < 30; t++)
+            name[k++] = isalnum((unsigned char)*t) ? (char)tolower((unsigned char)*t) : '-';
+        name[k] = 0;
+        snprintf(path, cap, "%s/%d-%s%s", dir, n, k ? name : "snippet", snippet_ext(lang));
+        int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0600);
+        if (fd < 0 || write(fd, text, strlen(text)) < 0) path[0] = 0;
+        if (fd >= 0) close(fd);
+    }
+    sn->title = strdup(title);
+    sn->text = strdup(text);
+    sn->path = strdup(path);
+    sn->copy_id = clk_add(CK_COPY, title, text, 0, "", "");
+    return n;
+}
+
+static Snippet *snippet_get(int n) {
+    return n >= 1 && n <= n_snips && n > n_snips - N_SNIP ? &snips[(n - 1) % N_SNIP] : NULL;
+}
+
+static void snippet_list(void) {
+    if (!n_snips) { printf("\033[2m(no snippets yet: ask her for something to copy)\033[0m\n"); return; }
+    for (int n = n_snips > N_SNIP ? n_snips - N_SNIP + 1 : 1; n <= n_snips; n++) {
+        Snippet *sn = snippet_get(n);
+        printf("  ");
+        link_on(sn->copy_id);
+        printf("\033[36m[copy]\033[0m");
+        link_off();
+        printf(" %d. %s \033[2m(%d lines%s%s)\033[0m\n", n, sn->title, count_lines(sn->text),
+               sn->path[0] ? ", " : "", sn->path);
+    }
+}
+
 static int file_tool(const char *name, const char *args, int *always, Buf *resp) {
     char *path = json_arg(args, KEYS_PATH);
     int go_on = 1;
@@ -887,6 +1166,32 @@ static int file_tool(const char *name, const char *args, int *always, Buf *resp)
             free(t);
         }
         free(pat);
+    } else if (!strcmp(name, "make_snippet") || !strcmp(name, "snippet") || !strcmp(name, "show_snippet")) {
+        char *content = json_arg(args, KEYS_CONTENT);
+        char *title = json_arg(args, KEYS_TITLE);
+        char *lang = json_arg(args, KEYS_LANG);
+        if (!content) buf_str(resp, "Error: make_snippet needs content.\n");
+        else {
+            char where[PATH_MAX + 64];
+            const char *t = title && *title ? title : "snippet";
+            int n = snippet_add(t, content, lang, where, sizeof where);
+            Snippet *sn = snippet_get(n);
+            snprintf(line, sizeof line, "snippet %d: %.120s", n, t);
+            box_top(line);
+            box_text(content, "", "\033[1m", 25, t);
+            printf("\033[33m  \xe2\x94\x94\xe2\x94\x80\033[0m ");
+            link_on(sn->copy_id);
+            printf("\033[36m[copy]\033[0m");
+            link_off();
+            printf("\033[2m %s/copy %d%s%s\033[0m\n", in_aperture ? "click, or " : "", n,
+                   where[0] ? "   saved as " : "", where);
+            snprintf(line, sizeof line, "Snippet %d is shown to the subject, who can copy it with one click or /copy %d%s%.200s.\n",
+                     n, n, where[0] ? "; it is also saved as " : "", where);
+            buf_str(resp, line);
+        }
+        free(content);
+        free(title);
+        free(lang);
     } else if (!strcmp(name, "write_file") || !strcmp(name, "create_file")) {
         char *content = json_arg(args, KEYS_CONTENT);
         if (!path || !content) buf_str(resp, "Error: write_file needs path and content.\n");
@@ -896,7 +1201,7 @@ static int file_tool(const char *name, const char *args, int *always, Buf *resp)
             if (old) snprintf(line, sizeof line, "GLaDOS wants to overwrite %.200s (%d -> %d lines)", path, count_lines(old), nl);
             else snprintf(line, sizeof line, "GLaDOS wants to create %.200s (%d lines)", path, nl);
             box_top(line);
-            box_text(content, "", "\033[32m", 15);
+            box_text(content, "", "\033[32m", 15, path);
             int ok = ask(always, old ? "overwrite it" : "create it");
             const char *err = NULL;
             if (ok < 0) { buf_str(resp, "The subject cancelled.\n"); go_on = 0; }
@@ -932,8 +1237,8 @@ static int file_tool(const char *name, const char *args, int *always, Buf *resp)
                 for (const char *q = orig; pos && q < pos; q++) if (*q == '\n') at++;
                 snprintf(line, sizeof line, "GLaDOS wants to edit %.200s (line %d)", path, at);
                 box_top(line);
-                box_text(old_t, "- ", "\033[31m", 12);
-                box_text(new_t, "+ ", "\033[32m", 12);
+                box_text(old_t, "- ", "\033[31m", 12, "the old text");
+                box_text(new_t, "+ ", "\033[32m", 12, "the new text");
                 int ok = ask(always, "apply it");
                 if (ok < 0) { buf_str(resp, "The subject cancelled.\n"); go_on = 0; }
                 else if (!ok) { printf("\033[2m  [ refused ]\033[0m\n"); buf_str(resp, "The subject refused this change.\n"); }
@@ -1182,8 +1487,14 @@ static void usage(void) {
            "  --no-tools   do not let the AI run commands or look things up by itself\n"
            "  --no-web     no web search (otherwise she may search with your approval)\n"
            "  --foreground do not run in the background (Ctrl+Z then suspends it like any program)\n"
+           "  --device cpu|gpu|both  where the model runs (default: both when chatglad was built\n"
+           "               with make chat GPU=..., as many layers on the GPU as fit; also CHATGLAD_DEVICE)\n"
+           "  --no-voice   start silent (make voice gives her a voice; /voice toggles it)\n"
+           "  --say TEXT [--wav FILE]  speak TEXT in her voice (or save it) and exit\n"
            "Inside the chat: /reset forgets the conversation, /undo reverts the AI's last file\n"
-           "change, Ctrl+Z or /bg puts the chat in the background (chatglad resumes it, with the\n"
+           "change, /ask makes her ask permission again after you answered \"always\",\n"
+           "/voice turns her voice on or off, /snippets lists what she gave you to copy, /copy N copies\n"
+           "one, /show N opens a folded part (in aperture, a click does the same), Ctrl+Z or /bg puts the chat in the background (chatglad resumes it, with the\n"
            "model still loaded), /exit (or Ctrl+D) leaves,\n"
            "Ctrl+C stops a reply or a running command. The AI may ask to run shell commands;\n"
            "each one needs your yes (a = yes for the rest of the session).\n"
@@ -1233,13 +1544,171 @@ static int wants_game(const char *msg, const char **args) {
     return 0;
 }
 
+static void model_dir(const char *model_path, char *out, size_t cap) {
+    snprintf(out, cap, "%s", model_path);
+    char *sl = strrchr(out, '/');
+    if (sl) *sl = 0; else snprintf(out, cap, ".");
+}
+
+/* chatglad --say "text" [--wav file]: her voice without the chat */
+static int say_main(int argc, char **argv) {
+    const char *text = NULL, *wav = NULL;
+    for (int i = 2; i < argc; i++) {
+        if (!strcmp(argv[i], "--wav") && i + 1 < argc) wav = argv[++i];
+        else if (!strncmp(argv[i], "--fx=", 5)) voice_set_fx(atoi(argv[i] + 5));
+        else text = argv[i];
+    }
+    if (!text) { fprintf(stderr, "usage: chatglad --say \"text\" [--wav out.wav] [--fx=0..3]\n"); return 1; }
+    char mp[PATH_MAX], dir[PATH_MAX], why[256];
+    find_model(argv[0], 0, mp, sizeof mp);
+    model_dir(mp, dir, sizeof dir);
+    int fxset = voice_fx();
+    if (!voice_open(dir, why, sizeof why) && !wav) { fprintf(stderr, "chatglad: no voice: %s\n", why); return 1; }
+    voice_set_fx(fxset);
+    if (voice_say(text, wav) != 0) { fprintf(stderr, "chatglad: no voice: %s\n", why[0] ? why : "Piper failed"); return 1; }
+    return 0;
+}
+
+/* ---- where the model runs: cpu, gpu, or both (part of the layers on the GPU) ---- */
+static char device_note[160];
+
+static ggml_backend_dev_t first_gpu(void) {
+    for (size_t i = 0; i < ggml_backend_dev_count(); i++) {
+        ggml_backend_dev_t d = ggml_backend_dev_get(i);
+        if (ggml_backend_dev_type(d) == GGML_BACKEND_DEVICE_TYPE_GPU) return d;
+    }
+    return NULL;
+}
+
+/* device: "cpu", "gpu", "both" or "auto" (both when there is a GPU) */
+static struct llama_model *load_model(const char *path, const char *device) {
+    struct llama_model_params mp = llama_model_default_params();
+    mp.progress_callback = no_progress;      /* llama.cpp otherwise prints dots while loading */
+    ggml_backend_dev_t gpu = first_gpu();
+    int want_gpu = strcmp(device, "cpu") != 0;
+    if (!gpu || !want_gpu) {
+        mp.n_gpu_layers = 0;
+        snprintf(device_note, sizeof device_note, "%s",
+                 !want_gpu || !strcmp(device, "auto") ? "on the CPU"
+                 : "on the CPU: this chatglad was built without GPU support (make chat GPU=vulkan)");
+        return llama_model_load_from_file(path, mp);
+    }
+    const char *gname = ggml_backend_dev_description(gpu);
+    if (!strcmp(device, "gpu")) {
+        mp.n_gpu_layers = -1;
+        snprintf(device_note, sizeof device_note, "on the GPU (%.80s)", gname);
+        return llama_model_load_from_file(path, mp);
+    }
+    /* both: as many layers as fit in the free video memory, the rest on the CPU */
+    struct llama_model_params vp = mp;
+    vp.vocab_only = true;
+    vp.n_gpu_layers = 0;
+    struct llama_model *probe = llama_model_load_from_file(path, vp);
+    int n_layer = probe ? llama_model_n_layer(probe) : 0;
+    if (probe) llama_model_free(probe);
+    struct stat st;
+    size_t vfree = 0, vtotal = 0;
+    ggml_backend_dev_memory(gpu, &vfree, &vtotal);
+    if (n_layer > 0 && stat(path, &st) == 0 && st.st_size > 0) {
+        double per = (double)st.st_size / n_layer;
+        double room = (double)vfree - 700.0 * 1024 * 1024;   /* context, buffers and the desktop */
+        int fit = room > 0 ? (int)(room / per) : 0;
+        mp.n_gpu_layers = fit >= n_layer ? -1 : fit;
+        if (fit >= n_layer) snprintf(device_note, sizeof device_note, "on the GPU (%.80s)", gname);
+        else snprintf(device_note, sizeof device_note, "%d of %d layers on the GPU (%.60s), the rest on the CPU",
+                      fit, n_layer, gname);
+    } else {
+        mp.n_gpu_layers = -1;
+        snprintf(device_note, sizeof device_note, "on the GPU (%.80s)", gname);
+    }
+    return llama_model_load_from_file(path, mp);
+}
+
+/* A short, unseen note added to the subject's message when it clearly needs a tool:
+ * small models often answer from memory instead of looking. */
+static int has_word(const char *low, const char *const *words) {
+    for (int i = 0; words[i]; i++) if (strstr(low, words[i])) return 1;
+    return 0;
+}
+
+static int mentions_file(const char *msg) {
+    static const char *ext[] = { ".c", ".h", ".cpp", ".hpp", ".cc", ".py", ".sh", ".js", ".ts", ".rs", ".go",
+                                 ".java", ".txt", ".md", ".json", ".toml", ".yaml", ".yml", ".conf", ".cfg",
+                                 ".ini", ".log", ".mk", ".html", ".css", ".lua", NULL };
+    for (const char *p = msg; *p; p++) {
+        if (*p == '/' && p[1] && !isspace((unsigned char)p[1]) && (p == msg || isspace((unsigned char)p[-1]) ||
+                                                                   p[-1] == '.' || p[-1] == '~')) return 1;
+        if (*p != '.' || p == msg || !isalnum((unsigned char)p[-1])) continue;
+        for (int i = 0; ext[i]; i++) {
+            size_t n = strlen(ext[i]);
+            if (!strncasecmp(p, ext[i], n) && !isalnum((unsigned char)p[n])) return 1;
+        }
+    }
+    return !strncasecmp(msg, "makefile", 8) || strstr(msg, "Makefile") != NULL;
+}
+
+static void tool_hint(const char *msg, Buf *out) {
+    char low[1024];
+    size_t n = 0;
+    for (; msg[n] && n < sizeof low - 1; n++) low[n] = (char)tolower((unsigned char)msg[n]);
+    low[n] = 0;
+    static const char *const W_PLACE[] = { "this folder", "this directory", "this project", "my project", "my code",
+        "the code", "this code", "in here", "this repo", "carpeta", "directorio", "archivo", "proyecto", "mi codigo",
+        "mi código", NULL };
+    static const char *const W_RUN[] = { "compile", "build", "doesn't work", "does not work", "won't work", "fails",
+        "failing", "error", "crash", "segfault", "run it", "run the", "test it", "compila", "ejecuta", "no funciona",
+        "falla", NULL };
+    static const char *const W_MAKE[] = { "write a", "create a", "make a", "make me", "build me", "add a", "fix ",
+        "change ", "rename ", "refactor", "implement", "escribe", "crea ", "creame", "haz un", "hazme", "arregla",
+        "agrega", "añade", "cambia", NULL };
+    static const char *const W_CODE[] = { "program", "script", "function", "file", "class", "makefile", "project",
+        "tool", "bug", "flag", "option", "programa", "función", "funcion", "archivo", NULL };
+    static const char *const W_STATE[] = { "installed", "running", "which version", "what version", "disk", "free space",
+        "memory usage", " ram ", " ram?", " port ", "process", "service", "my gpu", "my cpu", "kernel version", "uptime",
+        "instalado", "corriendo", "espacio", "puerto", "proceso", "servicio", NULL };
+    static const char *const W_COPY[] = { "copy", "snippet", "give me the command", "give me a command", "copiar",
+        "dame el comando", NULL };
+    static const char *const W_SHOW[] = { "example", "show me", "how do i", "how to", "ejemplo", "como se", "cómo se",
+        NULL };
+    static const char *const W_GENERAL[] = { "what is", "what's a", "what does a", "explain", "que es", "qué es",
+        "explica", NULL };
+    int hints = 0;
+    if (has_word(low, W_COPY)) {
+        buf_str(out, "(Note: they want text to copy: put it in make_snippet.)\n");
+        hints++;
+    }
+    int existing = mentions_file(msg) || has_word(low, W_PLACE);
+    if (has_word(low, W_MAKE) && has_word(low, W_CODE) && !has_word(low, W_SHOW)) {
+        buf_str(out, existing ? "(Note: this is a task on their files: read_file first, change it with edit_file, "
+                                "then build and test it with run_command. Do not only paste code.)\n"
+                              : "(Note: this is a task: create it with write_file in a new empty folder, then "
+                                "build and test it with run_command. Do not only paste code.)\n");
+        hints += 2;                          /* the note already says to read the files */
+    } else if (has_word(low, W_RUN) && !(has_word(low, W_GENERAL) && !mentions_file(msg))) {
+        buf_str(out, "(Note: check it yourself: list_files/read_file and run_command, and read the real output "
+                     "before explaining.)\n");
+        hints++;
+    }
+    if (hints < 2 && existing) {
+        buf_str(out, "(Note: this is about files here: look with list_files/read_file before answering; do not "
+                     "guess their contents.)\n");
+        hints++;
+    }
+    if (hints < 2 && has_word(low, W_STATE))
+        buf_str(out, "(Note: find out on this computer with run_command, unless the facts already say.)\n");
+}
+
 int main(int argc, char **argv) {
+    if (argc > 1 && !strcmp(argv[1], "--voice-filter")) return voice_filter_main(argc, argv);
+    if (argc > 1 && !strcmp(argv[1], "--say")) return say_main(argc, argv);
     if (!getenv("APERTURE_TERM")) {
         fprintf(stderr, "chatglad only works inside the aperture terminal. Start `aperture` and run it there.\n");
         return 1;
     }
     int which = 0, tools = -1;    /* -1: on for the big model, off for the small one */
-    int web = 1, foreground = 0;
+    int web = 1, foreground = 0, voice = 1;
+    const char *device = getenv("CHATGLAD_DEVICE");
+    if (!device || !*device) device = "auto";
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "-h") || !strcmp(argv[i], "--help")) { usage(); return 0; }
         else if (!strcmp(argv[i], "--big")) which = 1;
@@ -1248,7 +1717,17 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--tools")) tools = 1;
         else if (!strcmp(argv[i], "--no-web")) web = 0;
         else if (!strcmp(argv[i], "--foreground")) foreground = 1;
+        else if (!strcmp(argv[i], "--no-voice")) voice = 0;
+        else if (!strcmp(argv[i], "--voice")) voice = 1;
+        else if (!strcmp(argv[i], "--device") && i + 1 < argc) device = argv[++i];
+        else if (!strncmp(argv[i], "--device=", 9)) device = argv[i] + 9;
+        else if (!strcmp(argv[i], "--cpu")) device = "cpu";
+        else if (!strcmp(argv[i], "--gpu")) device = "gpu";
         else { fprintf(stderr, "chatglad: unknown option %s\n", argv[i]); usage(); return 1; }
+    }
+    if (strcmp(device, "cpu") && strcmp(device, "gpu") && strcmp(device, "both") && strcmp(device, "auto")) {
+        fprintf(stderr, "chatglad: --device takes cpu, gpu or both (not %s)\n", device);
+        return 1;
     }
 
     char model_path[PATH_MAX];
@@ -1256,6 +1735,7 @@ int main(int argc, char **argv) {
     /* normally the chat runs in a background server and this process only
      * shows it, so it can be left and resumed (see attach.c) */
     int inner = getenv(ATTACH_INNER_ENV) != NULL;
+    in_aperture = getenv("APERTURE_TERM") != NULL;
     if (found && !foreground && !inner) {
         int rc = attach_run(argc, argv);
         if (rc >= 0) return rc;
@@ -1278,7 +1758,9 @@ int main(int argc, char **argv) {
     /* hard memory cap: allocations past the budget fail instead of eating the
      * machine (the model file itself is mapped and does not count) */
     long budget = ram_budget_mb();
-    if (getrlimit(RLIMIT_DATA, &orig_data_limit) == 0) {
+    /* GPU drivers map large areas of memory that would trip the cap; video memory is not RAM */
+    int on_gpu = strcmp(device, "cpu") && first_gpu();
+    if (!on_gpu && getrlimit(RLIMIT_DATA, &orig_data_limit) == 0) {
         struct rlimit rl = orig_data_limit;
         rlim_t want = (rlim_t)budget * 1024 * 1024;
         if (rl.rlim_max == RLIM_INFINITY || want < rl.rlim_max) {
@@ -1293,15 +1775,20 @@ int main(int argc, char **argv) {
 
     Chat c;
     memset(&c, 0, sizeof c);
-    struct llama_model_params mp = llama_model_default_params();
-    mp.progress_callback = no_progress;      /* llama.cpp otherwise prints dots while loading */
-    c.model = llama_model_load_from_file(model_path, mp);
+    c.model = load_model(model_path, device);
     if (!c.model) {
         fprintf(stderr, "\nchatglad: could not load %s%s\n", model_path,
                 mem_limited ? " (it may not fit under the memory limit, APERTURE_MAX_RAM)" : "");
         return 1;
     }
     c.vocab = llama_model_get_vocab(c.model);
+
+    /* her voice (make voice): Piper takes about 300 MB of the budget while she speaks */
+    char mdir[PATH_MAX], voice_why[256];
+    model_dir(model_path, mdir, sizeof mdir);
+    int voice_ok = voice_open(mdir, voice_why, sizeof voice_why);
+    voice_enable(voice_ok && voice);
+    if (voice_enabled()) budget -= 300;
 
     struct stat mst;
     long file_mb = stat(model_path, &mst) == 0 ? (long)(mst.st_size / (1024 * 1024)) : 0;
@@ -1397,12 +1884,15 @@ int main(int argc, char **argv) {
         int len = format(&c, &h, 0);
         int n = len > 0 ? -llama_tokenize(c.vocab, c.fmt, len, NULL, 0, true, true) : 0;
         llama_token *toks = n > 0 ? malloc(sizeof *toks * (size_t)n) : NULL;
+        think_start = now_s() - 1;            /* the "waking up" line is already showing */
         if (toks && n < n_ctx - MAX_REPLY - 256 &&
             llama_tokenize(c.vocab, c.fmt, len, toks, n, true, true) == n && decode(&c, toks, n) == 0)
             c.prev_len = len;
         else
             forget_context(&c);       /* fall back to sending it with the first message */
         free(toks);
+        status_clear();
+        interrupted = 0;
     }
 
     /* cppreference text, next to the model (make chat builds it) */
@@ -1412,32 +1902,47 @@ int main(int argc, char **argv) {
     snprintf(slash ? slash + 1 : ref_path, sizeof ref_path - (size_t)(slash ? slash + 1 - ref_path : 0), "reference.txt");
     int ref_pages = ref_open(ref_path);
 
-    char core[128] = "";
-    if (llama_model_meta_val_str(c.model, "general.name", core, sizeof core) <= 0) {
+    char core[320] = "";
+    if (llama_model_meta_val_str(c.model, "general.name", core, 128) <= 0) {
         const char *b = strrchr(model_path, '/');
-        snprintf(core, sizeof core, "%.120s", b ? b + 1 : model_path);
+        snprintf(core, 128, "%.120s", b ? b + 1 : model_path);
     }
+    size_t cl = strlen(core);
+    snprintf(core + cl, sizeof core - cl, " %s", device_note);
 
     srand((unsigned)time(NULL));
     printf("\r\033[K\033[1;33mGLaDOS>\033[0m %s\n", GREETINGS[rand() % 3]);
     printf("\033[2m(core: %s, %d tokens of memory, %s%s.\n /reset forgets, %s%s/exit or Ctrl+D leaves, Ctrl+C stops a reply)\033[0m\n",
            core, n_ctx, ref_pages ? "cppreference + Linux handbook + man pages" : "Linux handbook + man pages (no cppreference: run make chat)",
            tools ? (web_on ? ", terminal, file and web access on: you approve every change" : ", terminal and file access on: you approve every change") : "",
-           tools ? "/undo reverts her last file change, /games, " : "/games, ",
+           tools ? "/undo reverts her last file change, /ask re-asks permission, /games, " : "/games, ",
            inner ? "Ctrl+Z or /bg backgrounds, " : "");
     if (web_on && !web_online()) printf("\033[2m[ no internet connection: web search waits for one; local references still work ]\033[0m\n");
     if (short_on_ram) printf("\033[2m[ only %ld MB of RAM free: replies may be slow ]\033[0m\n", avail);
+    if (voice_enabled()) printf("\033[2m[ voice: %s; /voice off silences her ]\033[0m\n", voice_describe());
+    else if (voice_ok) printf("\033[2m[ voice off: /voice on lets her speak ]\033[0m\n");
+    else if (strstr(voice_why, "player")) printf("\033[2m[ no voice: %s ]\033[0m\n", voice_why);
 
     int always = 0;
     char line[4096];
     for (;;) {
-        printf("\n\033[1myou>\033[0m ");
+        printf("\n");
         fflush(stdout);
         interrupted = 0;
-        if (!fgets(line, sizeof line, stdin)) break;     /* Ctrl+D, or Ctrl+C at the prompt */
+        if (in_aperture) { printf("\033]7770;7;1\007"); fflush(stdout); }   /* aperture passes clicks on */
+        le_set_clicks(in_aperture);
+        int lr = le_read("\033[1myou>\033[0m ", 5, line, sizeof line);
+        le_set_clicks(0);
+        if (lr == 0) break;                               /* Ctrl+D or the end of input */
+        if (lr < 0) {                                     /* Ctrl+C at the prompt */
+            if (feof(stdin) || !isatty(0)) break;
+            printf("\033[2m(/exit or Ctrl+D leaves)\033[0m");
+            continue;
+        }
         line[strcspn(line, "\r\n")] = 0;
         char *msg = line;
         while (*msg == ' ' || *msg == '\t') msg++;
+        le_history_add(msg);
         if (!*msg) continue;
         if (!strcmp(msg, "/exit") || !strcmp(msg, "/quit") || !strcmp(msg, "/bye")) break;
         if (!strcmp(msg, "/bg")) {
@@ -1445,11 +1950,48 @@ int main(int argc, char **argv) {
             else printf("\033[2m(not running in the background here: use Ctrl+Z and fg instead)\033[0m\n");
             continue;
         }
+        if (!strncmp(msg, "/click ", 7) || !strncmp(msg, "/show ", 6)) {
+            clk_run(atoi(msg + (msg[1] == 'c' ? 7 : 6)));
+            continue;
+        }
+        if (!strncmp(msg, "/copy", 5) && (!msg[5] || msg[5] == ' ')) {
+            int n = msg[5] ? atoi(msg + 6) : n_snips;
+            Snippet *sn = snippet_get(n);
+            if (sn) copy_text(sn->text);
+            else printf("\033[2m(no snippet %d: /snippets lists them)\033[0m\n", n);
+            continue;
+        }
+        if (!strcmp(msg, "/snippets")) { snippet_list(); continue; }
+        if (!strcmp(msg, "/ask") || !strcmp(msg, "/ask-again")) {
+            if (always) {
+                always = 0;
+                printf("\033[1;33mGLaDOS>\033[0m Fine. I'll ask before every change again. Tedious, but your call.\n");
+            } else {
+                printf("\033[1;33mGLaDOS>\033[0m I already ask before every change. You never said \"always\".\n");
+            }
+            continue;
+        }
         if (!strcmp(msg, "/undo")) {
             char what[PATH_MAX + 64];
             int did = ft_undo(what, sizeof what);
             printf("\033[1;33mGLaDOS>\033[0m %s%s.\n", did ? "Fine. Undone: " : "There is ", what);
             if (did) snprintf(undo_note, sizeof undo_note, "(The subject used /undo on your last file change: %.300s.)\n", what);
+            continue;
+        }
+        if (!strncmp(msg, "/voice", 6) && (!msg[6] || msg[6] == ' ')) {
+            const char *a = msg + 6;
+            while (*a == ' ') a++;
+            if (!voice_ok) printf("\033[2m(no voice: %s)\033[0m\n", voice_why);
+            else if (!strncmp(a, "fx", 2)) {
+                const char *v = a + 2;
+                while (*v == ' ') v++;
+                if (isdigit((unsigned char)*v)) voice_set_fx(atoi(v));
+                printf("\033[2m(voice filter %d of 3: 0 is her plain voice)\033[0m\n", voice_fx());
+            } else {
+                int on = !strcmp(a, "on") ? 1 : !strcmp(a, "off") ? 0 : !voice_enabled();
+                voice_enable(on);
+                printf("\033[1;33mGLaDOS>\033[0m %s\n", on ? "Speech synthesis online. You're welcome." : "Fine. I'll keep my thoughts to myself. Mostly.");
+            }
             continue;
         }
         if (!strcmp(msg, "/games")) {
@@ -1499,6 +2041,7 @@ int main(int argc, char **argv) {
         if (nref) buf_str(&um, "</reference>\n\n");
         c.smpl = nref ? c.smpl_precise : c.smpl_chat;     /* tool results switch to precise below */
         if (undo_note[0]) { buf_str(&um, undo_note); undo_note[0] = 0; }
+        if (tools) tool_hint(msg, &um);
         buf_str(&um, msg);
         hist_add(&h, "user", um.s);
         free(um.s);
@@ -1534,6 +2077,7 @@ int main(int argc, char **argv) {
     }
 
     speaking(0);
+    if (in_aperture) printf("\033]7770;7;0\007");
     printf("\n\033[1;33mGLaDOS>\033[0m Leaving. Of course. I'll be here. I'm always here.\n");
     hist_reset(&h);
     for (size_t i = 0; i < h.base; i++) free((char *)h.m[i].content);

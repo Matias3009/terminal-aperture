@@ -30,7 +30,7 @@ static const uint32_t dec_gfx[31] = {
 };
 
 static Cell blank(const VT *vt) {
-    Cell c = { 0, COL_DEFAULT, vt->bg, 0 };   /* erase uses current bg (bce) */
+    Cell c = { 0, COL_DEFAULT, vt->bg, 0, 0 };   /* erase uses current bg (bce) */
     return c;
 }
 
@@ -110,6 +110,7 @@ static void restore_cursor(VT *vt, const SavedCursor *s) {
 static void full_reset(VT *vt) {
     vt->scr = vt->prim; vt->alt_active = 0;
     vt->fg = vt->bg = COL_DEFAULT; vt->attr = 0;
+    vt->link = 0; vt->mouse_wanted = 0;
     vt->cx = vt->cy = vt->wrapnext = 0;
     vt->top = 0; vt->bot = vt->rows - 1;
     vt->origin = vt->insert = 0; vt->autowrap = vt->cursor_visible = 1;
@@ -138,7 +139,7 @@ VT *vt_new(int rows, int cols, int scrollback) {
 
 void vt_free(VT *vt) {
     if (!vt) return;
-    free(vt->prim); free(vt->alt); free(vt->tabs); free(vt->sb); free(vt);
+    free(vt->prim); free(vt->alt); free(vt->tabs); free(vt->sb); free(vt->clip); free(vt);
 }
 
 static Cell *resize_grid(const Cell *old, int orows, int ocols, int nrows, int ncols, int keep_bottom) {
@@ -218,7 +219,7 @@ static void put_char(VT *vt, uint32_t ch) {
     if (r[vt->cx].ch == WIDE_CONT && vt->cx > 0) r[vt->cx - 1].ch = 0;
     if (vt->cx + w < vt->cols && r[vt->cx + w].ch == WIDE_CONT) r[vt->cx + w].ch = 0;
 
-    Cell c = { ch, vt->fg, vt->bg, vt->attr };
+    Cell c = { ch, vt->fg, vt->bg, vt->attr, vt->link };
     r[vt->cx] = c;
     if (w == 2) { c.ch = WIDE_CONT; r[vt->cx + 1] = c; }
     vt->last_ch = ch;
@@ -421,12 +422,53 @@ static void csi(VT *vt, char f) {
 
 /* ---- escape sequences / OSC ----------------------------------------------- */
 
+static int b64(int c) {
+    if (c >= 'A' && c <= 'Z') return c - 'A';
+    if (c >= 'a' && c <= 'z') return c - 'a' + 26;
+    if (c >= '0' && c <= '9') return c - '0' + 52;
+    if (c == '+') return 62;
+    if (c == '/') return 63;
+    return -1;
+}
+
 static void osc_done(VT *vt) {
     vt->osc[vt->osc_len] = 0;
     char *semi = strchr(vt->osc, ';');
     if (!semi) return;
     int code = atoi(vt->osc);
-    if (code == 7770) { vt->ai_speaking = atoi(semi + 1) != 0; return; }
+    if (code == 7770) {
+        /* chatglad: 0/1 speaking, 5;N clickable id (0 ends it), 7;0/1 wants clicks */
+        int sub = atoi(semi + 1);
+        char *arg = strchr(semi + 1, ';');
+        if (sub == 5) vt->link = (uint16_t)(arg ? atoi(arg + 1) : 0);
+        else if (sub == 7) vt->mouse_wanted = arg ? atoi(arg + 1) != 0 : 0;
+        else if (sub == 0 || sub == 1) vt->ai_speaking = sub;
+        return;
+    }
+    if (code == 52) {                     /* clipboard: 52;c;BASE64 */
+        char *data = strchr(semi + 1, ';');
+        if (!data || data[1] == '?') return;
+        data++;
+        size_t n = strlen(data);
+        char *out = malloc(n * 3 / 4 + 4);
+        if (!out) return;
+        size_t o = 0;
+        unsigned acc = 0;
+        int bits = 0;
+        for (size_t i = 0; i < n; i++) {
+            int v = b64((unsigned char)data[i]);
+            if (v < 0) continue;
+            acc = acc << 6 | (unsigned)v;
+            bits += 6;
+            if (bits >= 8) { bits -= 8; out[o++] = (char)(acc >> bits & 0xff); }
+        }
+        out[o] = 0;
+        free(vt->clip);
+        vt->clip = out;
+        vt->clip_len = o;
+        vt->clip_new = 1;
+        return;
+    }
     if (code == 0 || code == 2) {
         snprintf(vt->title, sizeof vt->title, "%s", semi + 1);
     }
@@ -490,7 +532,7 @@ static void feed_cp(VT *vt, uint32_t cp) {
     case S_HASH:
         if (cp == '8') {   /* DECALN: fill with E */
             for (int y = 0; y < vt->rows; y++)
-                for (int x = 0; x < vt->cols; x++) { Cell c = { 'E', COL_DEFAULT, COL_DEFAULT, 0 }; row_ptr(vt, y)[x] = c; }
+                for (int x = 0; x < vt->cols; x++) { Cell c = { 'E', COL_DEFAULT, COL_DEFAULT, 0, 0 }; row_ptr(vt, y)[x] = c; }
         }
         vt->state = S_GROUND;
         return;

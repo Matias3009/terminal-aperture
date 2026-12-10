@@ -5,3 +5,4 @@ third_party/
 models/
 refbuild
 src/linuxdoc.inc
+.gpu

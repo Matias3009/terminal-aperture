@@ -277,6 +277,7 @@ int attach_run(int argc, char **argv) {
     sigaction(SIGWINCH, &sa, NULL);
     signal(SIGPIPE, SIG_IGN);
     send_size(fd);
+    if (getenv("APERTURE_TERM")) { printf("\033]7770;7;1\007"); fflush(stdout); }   /* clicks back on (see vt.c) */
 
     static const char seq[] = ATTACH_DETACH_SEQ;
     const size_t seql = sizeof seq - 1;
@@ -321,7 +322,7 @@ int attach_run(int argc, char **argv) {
     tcsetattr(STDIN_FILENO, TCSANOW, &saved);
     close(fd);
     if (detached)
-        printf("\033]7770;0\007\r\n\033[2m[ chatglad is waiting in the background, model loaded: "
+        printf("\033]7770;0\007\033]7770;7;0\007\r\n\033[2m[ chatglad is waiting in the background, model loaded: "
                "type chatglad to resume ]\033[0m\n");
     fflush(stdout);
     return 0;
