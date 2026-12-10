@@ -6,3 +6,4 @@ models/
 refbuild
 src/linuxdoc.inc
 .gpu
+.maxram
