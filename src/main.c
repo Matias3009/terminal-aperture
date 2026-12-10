@@ -1067,7 +1067,10 @@ static void draw_art(double t) {
 
 static void draw_bar(double t) {
     const Theme *th = T();
-    int bar = pair_for(tc(th->bar_fg, COLOR_BLACK), tc(th->bar_bg, th->fg8));
+    /* 8 colours (the Linux console): bright theme colour on the console's own background, the
+     * scheme of the rest of the screen. Black on yellow is unreadable there whenever the
+     * console palette is changed (black shown as blue, brown backgrounds, no bright ones) */
+    int bar = pair_for(tc(th->bar_fg, th->fg8), tc(th->bar_bg, th->bg8));
     int y = A.H - 1;
     fill(y, 0, 1, A.W, bar);
     char left[256], right[160];
