@@ -1,3 +1,23 @@
+# ---- what to build: make PROFILE=N (or profile=N), N from 0 to 5 --------------
+#   0  the aperture terminal only (the same as plain make)
+#   1  + chatglad, the local AI, with the small model (Qwen2.5 1.5B, 1.1 GB)
+#   2  + the offline C/C++ reference she answers from (cppreference)
+#   3  the bigger model instead (Qwen3 4B, 2.5 GB): much better answers, uses the terminal
+#   4  + her voice (Piper, ljspeech)
+#   5  everything: both talk models, the reference, the voice and the code core
+#      (Qwen2.5 Coder 7B and its fast helper, 5.4 GB more)
+# It first lists everything it will build and download, and asks; YES=1 skips the question.
+# GPU=vulkan|cuda|rocm and the other options below still apply.
+# sudo make install PROFILE=N installs what that profile built (and asks the same way).
+PROFILE ?= $(profile)
+YES     ?= $(yes)
+ifneq ($(PROFILE),)
+  ifeq ($(filter 0 1 2 3 4 5,$(PROFILE)),)
+    $(error PROFILE must be a number from 0 to 5, not "$(PROFILE)")
+  endif
+  .DEFAULT_GOAL := profile
+endif
+
 CC      ?= cc
 CFLAGS  ?= -O2 -g
 CFLAGS  += -std=c11 -Wall -Wextra -Wno-unused-parameter
@@ -21,8 +41,43 @@ aperture: $(OBJ)
 src/%.o: src/%.c src/vt.h src/art.h src/glados.h src/fetch.h
 	$(CC) $(CFLAGS) $(NCURSES_CFLAGS) -c -o $@ $<
 
+# plain make install: the terminal. With PROFILE=N: what that profile built, after asking.
+ifeq ($(PROFILE),)
 install: aperture
 	install -Dm755 aperture $(DESTDIR)$(PREFIX)/bin/aperture
+else
+install: profile-install
+endif
+
+# each level is the one below plus more; PROFILE= stops the inner makes from recursing.
+# The plan script lists it all and asks: answering no (status 1) ends here quietly.
+P_MAKE = $(MAKE) PROFILE= profile=
+PLAN = YES="$(YES)" sh scripts/profile.sh
+ASK = r=0; $(PLAN) $(1) "$(PROFILE)" "$(VOICE)" "$(PREFIX)" "$(GPU)" || r=$$?; \
+	if [ $$r = 1 ]; then exit 0; elif [ $$r != 0 ]; then exit $$r; fi
+profile:
+	@$(call ASK,build); \
+	case "$(PROFILE)" in \
+	0) $(P_MAKE) aperture ;; \
+	1) $(P_MAKE) chat DOCS=0 ;; \
+	2) $(P_MAKE) chat ;; \
+	3) $(P_MAKE) chat BIG=1 ;; \
+	4) $(P_MAKE) chat BIG=1 && $(P_MAKE) voice ;; \
+	5) $(P_MAKE) chat && $(P_MAKE) chat BIG=1 CODER=1 && $(P_MAKE) voice ;; \
+	esac && echo "profile $(PROFILE) is built$(if $(filter 0,$(PROFILE)),: ./aperture,: start ./aperture and type chatglad)"
+
+# only what the profile has, even when more is downloaded here
+NO_EXTRA = I_MODELS=0 I_CODER=0
+profile-install:
+	@$(call ASK,install); \
+	case "$(PROFILE)" in \
+	0) $(P_MAKE) install ;; \
+	1) $(P_MAKE) install-chat DOCS=0 $(NO_EXTRA) I_DOCS=0 I_VOICE=0 ;; \
+	2) $(P_MAKE) install-chat $(NO_EXTRA) I_VOICE=0 ;; \
+	3) $(P_MAKE) install-chat BIG=1 $(NO_EXTRA) I_VOICE=0 ;; \
+	4) $(P_MAKE) install-chat BIG=1 $(NO_EXTRA) ;; \
+	5) $(P_MAKE) install-chat BIG=1 CODER=1 ;; \
+	esac
 
 # ---- optional: chatglad, a local AI to talk to (make chat) --------------------
 # Downloads llama.cpp (pinned release), a model and the offline cppreference
@@ -256,13 +311,20 @@ $(CODER_MODEL):
 	@echo "$(CODER_SHA256)  $@.part" | $(SHA256) -c - || { echo "model download is corrupt, removing it"; rm -f $@.part; exit 1; }
 	mv $@.part $@
 
+# what install-chat copies besides chatglad and $(MODEL): auto (if downloaded) or 0
+I_MODELS ?= auto
+I_CODER  ?= auto
+I_DOCS   ?= auto
+I_VOICE  ?= auto
 install-chat: chat install
 	install -Dm755 chatglad $(DESTDIR)$(PREFIX)/bin/chatglad
 	install -Dm644 $(MODEL) $(DESTDIR)$(PREFIX)/share/aperture/$(notdir $(MODEL))
-	if [ -f $(CODER_MODEL) ]; then install -Dm644 $(CODER_MODEL) $(DESTDIR)$(PREFIX)/share/aperture/$(notdir $(CODER_MODEL)); fi
-	if [ -f $(DRAFT_MODEL) ]; then install -Dm644 $(DRAFT_MODEL) $(DESTDIR)$(PREFIX)/share/aperture/$(notdir $(DRAFT_MODEL)); fi
-	if [ -f $(REFERENCE) ]; then install -Dm644 $(REFERENCE) $(DESTDIR)$(PREFIX)/share/aperture/reference.txt; fi
-	if [ -x models/piper/piper ] && [ -e models/voice.onnx ]; then \
+	for m in models/chatglad.gguf models/chatglad-big.gguf; do \
+	  if [ "$(I_MODELS)" != 0 ] && [ -f $$m ]; then install -Dm644 $$m $(DESTDIR)$(PREFIX)/share/aperture/$$(basename $$m); fi; done
+	if [ "$(I_CODER)" != 0 ] && [ -f $(CODER_MODEL) ]; then install -Dm644 $(CODER_MODEL) $(DESTDIR)$(PREFIX)/share/aperture/$(notdir $(CODER_MODEL)); fi
+	if [ "$(I_CODER)" != 0 ] && [ -f $(DRAFT_MODEL) ]; then install -Dm644 $(DRAFT_MODEL) $(DESTDIR)$(PREFIX)/share/aperture/$(notdir $(DRAFT_MODEL)); fi
+	if [ "$(I_DOCS)" != 0 ] && [ -f $(REFERENCE) ]; then install -Dm644 $(REFERENCE) $(DESTDIR)$(PREFIX)/share/aperture/reference.txt; fi
+	if [ "$(I_VOICE)" != 0 ] && [ -x models/piper/piper ] && [ -e models/voice.onnx ]; then \
 	  mkdir -p $(DESTDIR)$(PREFIX)/share/aperture && cp -r models/piper $(DESTDIR)$(PREFIX)/share/aperture/ && \
 	  install -m644 models/voice.onnx $(DESTDIR)$(PREFIX)/share/aperture/voice.onnx && \
 	  install -m644 models/voice.onnx.json $(DESTDIR)$(PREFIX)/share/aperture/voice.onnx.json; fi
@@ -274,4 +336,4 @@ clean:
 distclean: clean
 	rm -rf third_party models
 
-.PHONY: install chat chat-big voice coder install-chat clean distclean
+.PHONY: install chat chat-big voice coder install-chat clean distclean profile profile-install

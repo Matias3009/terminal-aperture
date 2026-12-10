@@ -31,6 +31,29 @@ make
 
 `make install` copies it to `/usr/local/bin` (set `PREFIX` to change that).
 
+### Profiles: how much to build
+
+`make PROFILE=N` (or `profile=N`) builds one of six levels in one go, each the one before plus more:
+
+| Profile | Builds | Downloads |
+|---|---|---|
+| `0` | the aperture terminal only (the same as plain `make`) | nothing |
+| `1` | + chatglad, the local AI, with the small model (Qwen2.5 1.5B; about 2 GB of RAM) | 1.1 GB |
+| `2` | + the offline C/C++ reference she answers from (cppreference) | 1.1 GB |
+| `3` | the 4B model instead (Qwen3 4B): much better answers, and she can use the terminal (about 3.5 GB of RAM) | 2.4 GB |
+| `4` | + her voice (Piper, ljspeech) | 2.5 GB |
+| `5` | everything: both talk models, the reference, the voice and the code core (Qwen2.5 Coder 7B and its fast helper; up to 6 GB of RAM) | 8.4 GB |
+
+Before doing anything it lists every piece it will compile and download (what is already
+downloaded is marked as such), with the total size and the memory it needs, and asks
+`Go ahead? [y/N]`: only `y` goes on. `YES=1` answers for you, for scripts; without a terminal to
+ask on, it stops and says so. `GPU=vulkan`, `cuda` or `rocm` adds graphics card support to any profile.
+
+```bash
+make PROFILE=4
+sudo make install PROFILE=4    # copies only what profile 4 has, after the same question
+```
+
 ## Usage
 
 ```
