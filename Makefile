@@ -1,6 +1,6 @@
 # ---- what to build: make PROFILE=N (or profile=N), N from 0 to 5 --------------
 #   0  the aperture terminal only (the same as plain make)
-#   1  + her voice (Piper, ljspeech, 86 MB): ^] s reads her remarks aloud; no AI
+#   1  + her voice (Piper, kristin, 86 MB): ^] s reads her remarks aloud; no AI
 #   2  + chatglad, the local AI, with the small model (Qwen2.5 1.5B, 1.1 GB) and the
 #      offline C/C++ reference she answers from (cppreference)
 #   3  the bigger model instead (Qwen3 4B, 2.4 GB): much better answers, uses the terminal
@@ -170,9 +170,9 @@ ifneq ($(filter 1 yes true,$(DOCS)),)
 endif
 
 # her voice (make voice): Piper (MIT, github.com/rhasspy/piper) and one voice from
-# huggingface.co/rhasspy/piper-voices: VOICE=ljspeech (default) or kristin (both public domain).
+# huggingface.co/rhasspy/piper-voices: VOICE=kristin (default) or ljspeech (both public domain).
 # (Voices whose configs were remade for newer Piper releases don't load in this one.)
-VOICE        ?= ljspeech
+VOICE        ?= kristin
 PIPER_REL     = https://github.com/rhasspy/piper/releases/download/2023.11.14-2
 ifeq ($(shell uname -m),aarch64)
   PIPER_ARCHIVE = piper_linux_aarch64.tar.gz

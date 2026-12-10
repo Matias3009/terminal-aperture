@@ -38,7 +38,7 @@ make
 | Profile | Builds | Downloads |
 |---|---|---|
 | `0` | the aperture terminal only (the same as plain `make`) | nothing |
-| `1` | + her voice (Piper, ljspeech): `^] s` reads her remarks aloud. No AI | 86 MB |
+| `1` | + her voice (Piper, kristin, strong filter): `^] s` reads her remarks aloud. No AI | 86 MB |
 | `2` | + chatglad, the local AI, with the small model (Qwen2.5 1.5B; about 2 GB of RAM) and the offline C/C++ reference she answers from (cppreference) | 1.1 GB |
 | `3` | the 4B model instead (Qwen3 4B): much better answers, and she can use the terminal (about 3.5 GB of RAM) | 2.4 GB |
 | `4` | + the code core (Qwen2.5 Coder 7B and its fast helper; up to 6.2 GB of RAM, and a 6.5 GB memory limit so all of it fits at once) | 7.4 GB |
@@ -190,7 +190,8 @@ she looks instead of guessing. Greetings, lore and general explanations need no 
 
 - `y` allows, `n` refuses (she is told), `a` allows every change and command for the rest of the session.
   Pressed `a` by mistake? `/ask` makes her ask before every change again.
-- `/undo` reverts her last file change (up to 32 of them, newest first; a file she created is removed).
+- `/undo` reverts her last file change (up to 32 of them, newest first; a file she created is removed),
+  including files a terminal block of the code core wrote.
 - When she creates a file in a new folder, the chat moves into that folder, so the build runs there.
 - If she makes exactly the same tool call three times in a row, chatglad stops her and asks you
   to tell her what to change.
@@ -258,11 +259,11 @@ makes the voice flat, metallic and slightly synthetic (comb filter, chorus, a li
 modulation, raised pitch). Code, commands, paths and symbols are not read aloud.
 
 ```bash
-make voice                  # ljspeech (US English, public domain); run it again to switch
-make voice VOICE=kristin    # another US English voice, public domain
+make voice                  # kristin (US English, public domain); run it again to switch
+make voice VOICE=ljspeech   # another US English voice, public domain
 ```
 
-- `/voice` turns it on or off, `/voice fx 0` to `3` sets the filter (0 = plain voice, 2 = default).
+- `/voice` turns it on or off, `/voice fx 0` to `3` sets the filter (0 = plain voice, 3 = strong, the default).
 - `chatglad --no-voice` starts silent. `APERTURE_VOICE=off` disables it, or points at another
   Piper `.onnx` voice. `APERTURE_VOICE_FX=3` sets the filter.
 - `chatglad --say "Hello, test subject." --wav out.wav` speaks (or saves) a line and exits.
@@ -294,20 +295,40 @@ you> why does parser.c crash on empty input?
   `CHATGLAD_CODER=off`) never loads it. `APERTURE_CODER_MODEL` points at another GGUF file.
 - It needs about 5 GB of RAM, inside the 6 GB limit. If it doesn't fit, she says so and stays on
   the talk core.
-- The code core always has the tools (files, commands, snippets), even when the small talk model
-  has them off; `--no-tools` turns them off for both.
-- The code model is good at code but poor at calling tools: left alone it writes a tutorial
-  ("Step 1: create the directory...") instead of doing it. So when you ask the code core to make
-  or change something, chatglad starts each of her replies with the tool call already open, and
-  she fills it in: she writes the files straight into the folder you named, builds, runs, reads the
-  errors and fixes them, one approved step at a time, until the program has run cleanly (or about
-  eighteen steps). Then she answers in words. A program that waits for the keyboard (a game) is
-  given 15 seconds; after that she knows it started fine and tells you how to run it yourself.
-- If she still writes a call her own way (bare JSON, or `run_command "make"` in plain text), it is
-  run as a real call, and if she only describes the steps, chatglad does them for her (the file
-  name and folder come from what she says, never from inside the code). Code in her replies is
-  never cut off half-way: the code core may write up to 1600 tokens, and long replies are only
-  ended at a sentence outside code.
+- The code core always has the tools, even when the small talk model has them off; `--no-tools`
+  turns them off for both.
+- **She works in your terminal.** Code models are poor at JSON tool calls but very good at shell
+  scripts, so on the code core every step is a ```` ```bash ```` block. Files are written with
+  `cat > file <<'EOF'`, small changes with `sed -i`, then she builds and runs. You watch her type
+  the block straight into its approval box; with `y` it runs in a real shell in the chat's folder
+  (`cd` is remembered), and she reads the output and exit status and goes on from there:
+
+  ```
+    ┌─ GLaDOS, in your terminal (/home/you)
+    │ mkdir -p game-tty && cd game-tty
+    │ cat > main.c <<'EOF'
+    │ #include <ncurses.h>
+    │ ...
+    │ EOF
+    │ gcc -Wall -Wextra -g main.c -o game -lncurses && ./game
+    └─ run it? yes / no / always this session:
+  ```
+
+- When you ask the code core to make or change something (also follow-ups like "make it faster"
+  or "add a score"), each of her replies starts with the bash block already open, until what she
+  wrote has built and run without errors (or about eighteen steps); then she answers in words.
+  "Compile it", "run it" or "why does it fail?" starts with one block too. A program that waits for
+  the keyboard (a game) is given 15 seconds; after that she knows it started fine and tells you how
+  to run it yourself. A block she writes after the work already ran cleanly, without changing any
+  file, is shown as instructions for you and not run again.
+- `/undo` covers the terminal too: before a block runs, chatglad saves every file it is about to
+  write (heredocs, `> file`, `tee`, `sed -i`), so `/undo` puts them back one by one (a file she
+  created is removed). Files changed some other way (`mv`, `rm`, a build) are not covered.
+- `chatglad --json-tools` (or `CHATGLAD_TERMINAL=off`) gives the code core the JSON tools of the
+  talk core instead. If she ever writes a JSON call or describes the steps in prose, it is still
+  run for her (the file name and folder come from what she says, never from inside the code). Code
+  in her replies is never cut off half-way: the code core may write up to 1600 tokens, and long
+  replies are only ended at a sentence outside code.
 
 **Speed.** On a CPU, chatglad tries hard not to make you wait:
 

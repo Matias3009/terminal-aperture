@@ -18,9 +18,9 @@ int voice_open(const char *model_dir, char *why, size_t why_cap);
 int voice_available(void);
 void voice_enable(int on);
 int voice_enabled(void);
-void voice_set_fx(int level);       /* 0 plain .. 3 strong; default 2 */
+void voice_set_fx(int level);       /* 0 plain .. 3 strong; default 3 */
 int voice_fx(void);
-const char *voice_describe(void);   /* "en_US-ljspeech-medium through pw-play" */
+const char *voice_describe(void);   /* "en_US-kristin-medium through pw-play" */
 
 /* a reply starts (stops what she was still saying), streams, ends */
 void voice_begin(void);

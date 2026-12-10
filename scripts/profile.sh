@@ -4,7 +4,7 @@
 #   scripts/profile.sh build|install N VOICE PREFIX GPU
 # YES=1 answers for them (scripts, CI). Exit status: 0 go ahead, 1 they said no, 2 cannot ask.
 
-what=$1 n=$2 voice=${3:-ljspeech} prefix=${4:-/usr/local} gpu=${5:-0}
+what=$1 n=$2 voice=${3:-kristin} prefix=${4:-/usr/local} gpu=${5:-0}
 total=0
 
 case "$n" in
@@ -56,7 +56,7 @@ else
     step "compile" "aperture, the terminal (needs ncursesw)"
     if [ "$n" -ge 1 ]; then
         item models/piper/piper 25 "Piper, the speech engine (MIT)"
-        item "models/voice-$voice.onnx" 61 "the $voice voice (public domain), with the GLaDOS filter at level 2"
+        item "models/voice-$voice.onnx" 61 "the $voice voice (public domain), with the GLaDOS filter at level 3 (strong)"
     fi
     if [ "$n" -ge 2 ]; then
         item third_party/llama.cpp/CMakeLists.txt 41 "llama.cpp b13122 source (git clone)"

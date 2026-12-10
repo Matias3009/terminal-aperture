@@ -325,16 +325,14 @@ static int write_all(const char *p, const char *content, size_t len) {
     return bad ? -1 : 0;
 }
 
-int ft_write(const char *path, const char *content, const char **err) {
-    char p[PATH_MAX];
-    ft_expand(path, p, sizeof p);
-    struct stat st;
-    if (stat(p, &st) == 0 && S_ISDIR(st.st_mode)) { *err = "that is a folder"; return -1; }
-    char *old = ft_load(path, NULL);                 /* NULL: new file */
-    if (mkdirs(p) < 0) { free(old); *err = strerror(errno); return -1; }
-    if (write_all(p, content, strlen(content)) < 0) { free(old); *err = strerror(errno); return -1; }
+/* remember p's old content (NULL: it did not exist) for ft_undo */
+static void push_undo(const char *p, char *old) {
     char abs[PATH_MAX];
-    if (!realpath(p, abs)) snprintf(abs, sizeof abs, "%s", p);
+    if (!realpath(p, abs)) {
+        char cwd[PATH_MAX];
+        if (p[0] != '/' && getcwd(cwd, sizeof cwd)) snprintf(abs, sizeof abs, "%.2047s/%.2047s", cwd, p);
+        else snprintf(abs, sizeof abs, "%s", p);
+    }
     if (undo_n == (int)(sizeof undo_stack / sizeof *undo_stack)) {
         free(undo_stack[0].path);
         free(undo_stack[0].old);
@@ -344,6 +342,26 @@ int ft_write(const char *path, const char *content, const char **err) {
     undo_stack[undo_n].path = strdup(abs);
     undo_stack[undo_n].old = old;
     undo_n++;
+}
+
+int ft_write(const char *path, const char *content, const char **err) {
+    char p[PATH_MAX];
+    ft_expand(path, p, sizeof p);
+    struct stat st;
+    if (stat(p, &st) == 0 && S_ISDIR(st.st_mode)) { *err = "that is a folder"; return -1; }
+    char *old = ft_load(path, NULL);                 /* NULL: new file */
+    if (mkdirs(p) < 0) { free(old); *err = strerror(errno); return -1; }
+    if (write_all(p, content, strlen(content)) < 0) { free(old); *err = strerror(errno); return -1; }
+    push_undo(p, old);
+    return 0;
+}
+
+int ft_snapshot(const char *path) {
+    char p[PATH_MAX];
+    ft_expand(path, p, sizeof p);
+    struct stat st;
+    if (stat(p, &st) == 0 && !S_ISREG(st.st_mode)) return -1;   /* a folder, a device: nothing to undo */
+    push_undo(p, ft_load(path, NULL));
     return 0;
 }
 

@@ -30,7 +30,7 @@
 #endif
 
 static char piper[PATH_MAX], model[PATH_MAX], self[PATH_MAX], player[PATH_MAX], name[96];
-static int rate = 22050, available, enabled, fx = 2;
+static int rate = 22050, available, enabled, fx = 3;   /* strong */
 static pid_t pg, pid_piper, pid_filter;
 static int text_fd = -1;
 static char pend[1024];

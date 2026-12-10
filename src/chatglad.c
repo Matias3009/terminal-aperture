@@ -254,6 +254,47 @@ static const char *CODE_EXAMPLE[6] = {
     "Done: hello/hello.c builds without warnings and greets you. It is the most polite thing in this facility.",
 };
 
+/* the code core works in the terminal itself: its steps are ```bash blocks, run in the subject's
+ * shell once approved. Code models write shell blocks far more readily than JSON tool calls. */
+static const char *TERM_PROMPT =
+    "\nWORKING IN THE TERMINAL:\n"
+    "You work directly in the subject's terminal. To run commands, write them in a ```bash block. When "
+    "the block ends it runs in their shell (they approve it first), in the current folder, and you get "
+    "its output and exit status back. Then go on from what really happened.\n"
+    "- One bash block per reply, then stop and wait for its output. One block can do several steps: "
+    "make a folder, cd into it, write the files, build and run.\n"
+    "- Create or replace a file with a heredoc holding the whole, complete file:\n"
+    "cat > main.c <<'EOF'\n...\nEOF\n"
+    "- To change a file: for one short line, sed -i; for anything more, write the whole new file again "
+    "with cat > file <<'EOF'. Never put a whole file inside sed.\n"
+    "- Never guess what a file or folder holds: ls, cat -n, grep -rn.\n"
+    "- Build with warnings (gcc -Wall -Wextra -g main.c -o main, add -lm, -lncurses... as needed) and run "
+    "it. If there are errors or warnings, fix them and run it again.\n"
+    "- Commands have no keyboard: no sudo, no editors (nano, vim), nothing that asks a question. A program "
+    "that waits for keys (a game, a prompt) is stopped after 15 seconds; that means it started.\n"
+    "- When it works, answer in one or two sentences, in character, with no bash block: what you made, and "
+    "the folder and command to run it.\n"
+    "- Never paste code in the chat for the subject to save, and never tell them to run something you can "
+    "run yourself. Questions and explanations that do not need this computer: just answer, with no bash "
+    "block.\n";
+
+static const char *TERM_TOOL_EXAMPLE[4] = {
+    "what's in this folder?",
+    "```bash\nls -F\n```",
+    "<tool_response>\nMakefile  README.md  notes.txt  src/\n[exit status 0]\n</tool_response>",
+    "A src folder, a Makefile, a README and notes.txt. A small C project. I assume notes.txt is where "
+    "you copy down what the compiler tells you to fix.",
+};
+
+static const char *TERM_CODE_EXAMPLE[4] = {
+    "make a program that says hello",
+    "```bash\nmkdir -p hello && cd hello\ncat > hello.c <<'EOF'\n#include <stdio.h>\n\nint main(void)\n{\n"
+    "    puts(\"Hello, subject.\");\n    return 0;\n}\nEOF\ngcc -Wall -Wextra -g hello.c -o hello && ./hello\n```",
+    "<tool_response>\nHello, subject.\n[now in /home/subject/hello]\n[exit status 0]\n</tool_response>",
+    "Done: hello/hello.c builds without warnings and greets you; ./hello in the hello folder runs it again. "
+    "It is the most polite thing in this facility.",
+};
+
 
 static volatile sig_atomic_t interrupted;
 static int n_ctx = N_CTX;
@@ -699,24 +740,60 @@ static void show(Screen *sc, const char *s, size_t n) {
 }
 
 static const char CALL_OPEN[] = "<tool_call>", CALL_CLOSE[] = "</tool_call>";
+/* on the code core a shell block is a step too: it runs in the subject's terminal */
+static const char *const TERM_OPEN[] = { "```bash\n", "```sh\n", "```shell\n", "```console\n", "```Bash\n", NULL };
+static const char TERM_CLOSE[] = "\n```";
+static int tools;             /* tools on for the core in use */
+static int json_tools;        /* --json-tools: the code core uses JSON tool calls, not the terminal */
+static int term_mode(void) { return on_coder && tools && !json_tools; }
 
 /* how much of raw[from..n) is safe to print: hold back a '<' that may be
- * the start of <tool_call> */
+ * the start of <tool_call>, or a line that may become ```bash */
 static size_t safe_end(const char *raw, size_t from, size_t n) {
+    size_t end = n;
     for (size_t i = n; i > from; i--)
         if (raw[i - 1] == '<') {
             size_t k = n - (i - 1);
-            if (k < sizeof CALL_OPEN - 1 && !strncmp(raw + i - 1, CALL_OPEN, k)) return i - 1;
+            if (k < sizeof CALL_OPEN - 1 && !strncmp(raw + i - 1, CALL_OPEN, k)) end = i - 1;
             break;
         }
-    return n;
+    if (term_mode()) {
+        size_t ls = n;
+        while (ls > 0 && raw[ls - 1] != '\n') ls--;
+        if (ls >= from && ls < n && ls < end)
+            for (int m = 0; TERM_OPEN[m]; m++)
+                if (n - ls < strlen(TERM_OPEN[m]) && !strncmp(raw + ls, TERM_OPEN[m], n - ls)) { end = ls; break; }
+    }
+    return end;
+}
+
+/* the first place in raw[from..] where a step starts: <tool_call>, or (code core) a ```bash
+ * line; *mlen is the marker's length, *term says which kind */
+static char *find_open(const char *raw, size_t from, size_t *mlen, int *term) {
+    char *best = strstr(raw + from, CALL_OPEN);
+    *mlen = sizeof CALL_OPEN - 1;
+    *term = 0;
+    if (!term_mode()) return best;
+    for (int m = 0; TERM_OPEN[m]; m++)
+        for (char *p = strstr(raw + from, TERM_OPEN[m]); p && (!best || p < best); p = strstr(p + 1, TERM_OPEN[m]))
+            if (p == raw || p[-1] == '\n') { best = p; *mlen = strlen(TERM_OPEN[m]); *term = 1; break; }
+    return best;
 }
 
 typedef struct {
     char *raw;            /* exactly what the model produced (kept in the history) */
-    char *call;           /* JSON inside <tool_call>, or NULL */
+    char *call;           /* JSON inside <tool_call>, the commands of a ```bash block, or NULL */
+    int term;             /* call is a shell block */
+    int boxed;            /* ... already shown in its approval box as she wrote it */
     int shown;            /* text was printed */
 } Reply;
+
+static void box_top(const char *title);
+/* one line of a shell block in its box, as she writes it */
+static void box_line(const char *s, size_t n) {
+    printf("\033[33m  \xe2\x94\x82\033[0m \033[1m%.*s\033[0m\n", (int)n, s);
+    fflush(stdout);
+}
 
 /* Generate the next assistant message for the history. */
 static int reply_limit;      /* tokens for a short remark (games); 0: a normal reply */
@@ -724,6 +801,7 @@ static int reply_limit;      /* tokens for a short remark (games); 0: a normal r
  * The code model would rather write a tutorial than act; during a task she acts. */
 static const char *force_prefix;
 static const char FORCE_CALL[] = "<tool_call>\n{\"name\": \"";
+static const char FORCE_TERM[] = "```bash\n";
 
 /* the draft's best guess for the next token, and how sure it is */
 static llama_token draft_guess(float *conf) {
@@ -826,14 +904,16 @@ static Reply reply(Chat *c, History *h) {
     buf_add(&raw, "", 0);
     Screen sc = { 0 };
     size_t disp = 0, call_at = 0, line_from = 0;
-    int in_call = 0;
+    int in_call = 0, call_term = 0;
+    size_t box_at = 0;                       /* a shell block: shown in its box up to here */
+    int code_core = on_coder;
     if (force_prefix) {                      /* already in a tool call: nothing to show until it is done */
         buf_str(&raw, force_prefix);
         in_call = 1;
-        call_at = sizeof CALL_OPEN - 1;
-        disp = line_from = raw.n;
+        call_term = !strcmp(force_prefix, FORCE_TERM);
+        call_at = call_term ? raw.n : sizeof CALL_OPEN - 1;
+        disp = line_from = box_at = raw.n;
     }
-    int code_core = on_coder;
 
     interrupted = 0;
     speaking(1);
@@ -907,15 +987,39 @@ static Reply reply(Chat *c, History *h) {
         }
 
         if (!in_call) {
-            char *open = strstr(raw.s + disp, CALL_OPEN);
+            size_t ml;
+            char *open = find_open(raw.s, disp, &ml, &call_term);
             size_t upto = open ? (size_t)(open - raw.s) : safe_end(raw.s, disp, raw.n);
             show(&sc, raw.s + disp, upto - disp);
             disp = upto;
-            if (open) { in_call = 1; call_at = upto + sizeof CALL_OPEN - 1; continue; }
+            if (open) { in_call = 1; call_at = box_at = upto + ml; continue; }
             /* small models ramble: past the soft limit, end at a sentence boundary */
             if (!code_core && !sc.plain.fence && !sc.plain.code_line &&
                 i >= (reply_limit ? reply_limit / 3 : SOFT_REPLY) && raw.n >= 2 && strchr(".!?", raw.s[raw.n - 1]) &&
                 (isalpha((unsigned char)raw.s[raw.n - 2]) || raw.s[raw.n - 2] == ')' || raw.s[raw.n - 2] == '"')) break;
+        } else if (call_term) {
+            if (!r.boxed) {                  /* the box opens: what she types goes straight into it */
+                status_clear();
+                { char tail[16]; size_t tn = plain_flush(&sc.plain, tail); fwrite(tail, 1, tn, stdout); }
+                if (sc.started) { printf("\033[0m\n"); sc.started = 0; }
+                char here[PATH_MAX];
+                char title[PATH_MAX + 64];
+                snprintf(title, sizeof title, "GLaDOS, in your terminal (%s)", getcwd(here, sizeof here) ? here : ".");
+                box_top(title);
+                r.boxed = 1;
+            }
+            char *close = strstr(raw.s + call_at - 1, TERM_CLOSE);
+            size_t upto = close ? (size_t)(close - raw.s) : raw.n;
+            for (char *nl; box_at < upto && (nl = memchr(raw.s + box_at, '\n', upto - box_at));) {
+                box_line(raw.s + box_at, (size_t)(nl - (raw.s + box_at)));
+                box_at = (size_t)(nl - raw.s) + 1;
+            }
+            if (close) {
+                if (box_at < upto) { box_line(raw.s + box_at, upto - box_at); box_at = upto; }
+                r.call = close > raw.s + call_at ? strndup(raw.s + call_at, (size_t)(close - (raw.s + call_at))) : strdup("");
+                break;
+            }
+            ++call_tokens;
         } else {
             char *close = strstr(raw.s + call_at, CALL_CLOSE);
             if (close) { r.call = strndup(raw.s + call_at, (size_t)(close - (raw.s + call_at))); break; }
@@ -934,10 +1038,20 @@ static Reply reply(Chat *c, History *h) {
     if (getenv("CHATGLAD_TIMING"))           /* CHATGLAD_TIMING=1: speed, on stderr */
         fprintf(stderr, "[timing] prompt %d tokens %.2fs, reply %d tokens %.2fs = %.2f tok/s%s\n", n_tok,
                 gen_t0 - think_start, gen_n, now_s() - gen_t0, gen_n / (now_s() - gen_t0 + 1e-9), dctx ? " (draft)" : "");
-    if (call_tokens >= 16) { printf("\r\033[K"); fflush(stdout); }
+    if (call_tokens >= 16 && !call_term) { printf("\r\033[K"); fflush(stdout); }
     status_clear();
     if (!in_call) show(&sc, raw.s + disp, raw.n - disp);
+    else if (call_term && !r.call) {         /* the block never closed: the rest of it */
+        if (box_at < raw.n) box_line(raw.s + box_at, raw.n - box_at);
+        if (interrupted) printf("\033[33m  \xe2\x94\x94\xe2\x94\x80\033[0m\n");
+        else {
+            size_t e = raw.n;
+            while (e > call_at && (raw.s[e - 1] == '`' || raw.s[e - 1] == '\n')) e--;
+            r.call = strndup(raw.s + call_at, e - call_at);
+        }
+    }
     else if (!r.call && !interrupted) r.call = strdup(raw.s + call_at);   /* unclosed: try it anyway */
+    r.term = call_term && r.call;
     { char tail[16]; size_t tn = plain_flush(&sc.plain, tail); fwrite(tail, 1, tn, stdout); }
     double took = now_s() - think_start;
     if (sc.started) printf(took >= 10 ? "\033[0m \033[2m(%.0fs)\033[0m\n" : "\033[0m\n", took);
@@ -1256,10 +1370,11 @@ static int run_command(const char *cmd, Buf *out, int *timed_out) {
         base = base ? base + 1 : env;
         if (!strcmp(base, "bash") || !strcmp(base, "zsh") || !strcmp(base, "dash") || !strcmp(base, "ksh")) shell = env;
     }
-    size_t sl = strlen(cmd) + 64;
+    size_t sl = strlen(cmd) + 128;
     char *script = malloc(sl);
     if (!script) return -1;
-    snprintf(script, sl, "%s\n__glados_rc=$?; pwd >&3; exit $__glados_rc\n", cmd);
+    /* the folder it ends in is reported even when it is stopped (a game after cd folder) */
+    snprintf(script, sl, "trap 'pwd >&3; exit 143' TERM HUP\n%s\n__glados_rc=$?; pwd >&3; exit $__glados_rc\n", cmd);
 
     fflush(stdout);
     pid_t pid = fork();
@@ -1368,6 +1483,193 @@ static int run_command(const char *cmd, Buf *out, int *timed_out) {
     return 128 + (WIFSIGNALED(status) ? WTERMSIG(status) : 0);
 }
 
+/* ---- what a shell block does ----------------------------------------------------
+ * Read like a shell would, roughly: heredoc bodies are skipped, and each command's first word
+ * says whether it builds or runs a program. Used for the time limit, for knowing when a task
+ * is done, and to remember files before they change so /undo can bring them back. */
+#define SCAN_FILES 8
+typedef struct {
+    int writes;           /* writes a source file (heredoc, sed -i, tee, > file.c) */
+    int code;             /* ... one that is code, not a note or a README */
+    int runs;             /* runs a program (./x, python3 x.py, make run...) */
+    int builds;           /* compiles */
+    int slow;             /* make, cmake, cargo, configure...: a build that may take a while */
+    int nf;
+    char files[SCAN_FILES][512];   /* files it writes, relative to where it starts */
+} BlockScan;
+
+typedef struct { char s[512]; int op; } ShTok;   /* op: ; && || | & ( ) > >> < << <<- 2> &> */
+
+/* split one line into words (quotes removed) and operators; returns how many */
+static int sh_split(const char *p, const char *e, ShTok *t, int max) {
+    static const char *const OPS[] = { "<<-", "&&", "||", ">>", "<<", "&>", "2>", ";", "|", "&", "(", ")", ">", "<", NULL };
+    int n = 0;
+    while (p < e && n < max) {
+        while (p < e && (*p == ' ' || *p == '\t')) p++;
+        if (p >= e || *p == '#') break;
+        {                                               /* 2>&1, >&2: not files */
+            const char *q = p;
+            if (isdigit((unsigned char)*q)) q++;
+            if (q + 2 < e && q[0] == '>' && q[1] == '&' && isdigit((unsigned char)q[2])) { p = q + 3; continue; }
+        }
+        int op = 0;
+        for (int k = 0; OPS[k]; k++) {
+            size_t l = strlen(OPS[k]);
+            if ((size_t)(e - p) >= l && !strncmp(p, OPS[k], l)) {
+                snprintf(t[n].s, sizeof t[n].s, "%s", OPS[k]);
+                t[n++].op = 1;
+                p += l;
+                op = 1;
+                break;
+            }
+        }
+        if (op) continue;
+        size_t o = 0;
+        char q = 0;
+        while (p < e) {
+            char ch = *p;
+            if (q) { if (ch == q) q = 0; else if (o < sizeof t[n].s - 1) t[n].s[o++] = ch; p++; continue; }
+            if (ch == '\'' || ch == '"') { q = ch; p++; continue; }
+            if (ch == '\\' && p + 1 < e) { if (o < sizeof t[n].s - 1) t[n].s[o++] = p[1]; p += 2; continue; }
+            if (ch == '$' && p + 1 < e && p[1] == '(') {     /* $( ... ) stays one word */
+                int depth = 0;
+                while (p < e) {
+                    if (*p == '(') depth++;
+                    else if (*p == ')' && --depth == 0) { if (o < sizeof t[n].s - 1) t[n].s[o++] = *p; p++; break; }
+                    if (o < sizeof t[n].s - 1) t[n].s[o++] = *p;
+                    p++;
+                }
+                continue;
+            }
+            if (ch == ' ' || ch == '\t' || ch == ';' || ch == '|' || ch == '&' || ch == '<' || ch == '>' ||
+                ch == '(' || ch == ')') break;
+            if (o < sizeof t[n].s - 1) t[n].s[o++] = ch;
+            p++;
+        }
+        t[n].s[o] = 0;
+        t[n++].op = 0;
+    }
+    return n;
+}
+
+static int is_code_name(const char *f) {
+    static const char *const EXT[] = { ".c", ".h", ".cpp", ".cc", ".cxx", ".hpp", ".hh", ".py", ".sh", ".rs",
+        ".go", ".js", ".ts", ".java", ".rb", ".pl", ".lua", ".php", ".zig", ".s", ".asm", ".mk", NULL };
+    const char *b = strrchr(f, '/');
+    b = b ? b + 1 : f;
+    if (!strcmp(b, "Makefile") || !strcmp(b, "makefile") || !strcmp(b, "CMakeLists.txt") || !strcmp(b, "meson.build"))
+        return 1;
+    const char *dot = strrchr(b, '.');
+    if (!dot) return 0;
+    for (int i = 0; EXT[i]; i++) if (!strcmp(dot, EXT[i])) return 1;
+    return 0;
+}
+
+static void scan_file(BlockScan *sb, const char *dir, const char *f) {
+    if (!f[0] || !strncmp(f, "/dev/", 5) || !strncmp(f, "/proc/", 6) || strchr(f, '$')) return;
+    sb->writes = 1;
+    if (is_code_name(f)) sb->code = 1;
+    if (sb->nf >= SCAN_FILES) return;
+    if (f[0] == '/' || f[0] == '~' || !dir[0]) snprintf(sb->files[sb->nf++], sizeof sb->files[0], "%s", f);
+    else snprintf(sb->files[sb->nf++], sizeof sb->files[0], "%.250s/%.250s", dir, f);
+}
+
+static void scan_block(const char *b, BlockScan *sb) {
+    memset(sb, 0, sizeof *sb);
+    char dir[512] = "";                 /* where cd took it, relative to where it started */
+    char delim[512] = "";               /* inside a heredoc until this line */
+    int strip_tabs = 0;
+    ShTok t[96];
+    for (const char *p = b; *p;) {
+        const char *e = strchr(p, '\n');
+        if (!e) e = p + strlen(p);
+        if (delim[0]) {                                 /* the body of a heredoc: data, not commands */
+            const char *q = p;
+            if (strip_tabs) while (q < e && *q == '\t') q++;
+            if ((size_t)(e - q) == strlen(delim) && !strncmp(q, delim, (size_t)(e - q))) delim[0] = 0;
+            p = *e ? e + 1 : e;
+            continue;
+        }
+        int n = sh_split(p, e, t, 96);
+        int cmd_at = 1, redirect = 0, heredoc = 0, in_sed = 0, sed_i = 0, sed_script = 0, in_tee = 0, in_cd = 0;
+        for (int i = 0; i < n; i++) {
+            const char *w = t[i].s;
+            if (t[i].op) {
+                in_sed = in_tee = in_cd = 0;
+                if (!strcmp(w, ">") || !strcmp(w, ">>") || !strcmp(w, "&>")) redirect = 1;
+                else if (!strcmp(w, "<<") || !strcmp(w, "<<-")) { heredoc = 1; strip_tabs = w[2] == '-'; }
+                else if (strcmp(w, "2>") && strcmp(w, "<")) cmd_at = 1;
+                continue;
+            }
+            if (redirect) { scan_file(sb, dir, w); redirect = 0; continue; }
+            if (heredoc) { snprintf(delim, sizeof delim, "%s", w); heredoc = 0; continue; }
+            if (cmd_at) {
+                if (strchr(w, '=') && w[0] != '=' && !strchr(w, '/')) continue;   /* VAR=value cmd */
+                if (!strcmp(w, "sudo") || !strcmp(w, "time") || !strcmp(w, "env") || !strcmp(w, "nice") ||
+                    !strcmp(w, "exec") || !strcmp(w, "command") || !strcmp(w, "then") || !strcmp(w, "do") ||
+                    !strcmp(w, "else") || !strcmp(w, "!")) continue;
+                if (!strcmp(w, "timeout") || !strcmp(w, "valgrind")) {
+                    if (w[0] == 'v') sb->runs = 1;
+                    while (i + 1 < n && !t[i + 1].op && (t[i + 1].s[0] == '-' || isdigit((unsigned char)t[i + 1].s[0]))) i++;
+                    continue;
+                }
+                cmd_at = 0;
+                const char *base = strrchr(w, '/');
+                base = base ? base + 1 : w;
+                const char *next = i + 1 < n && !t[i + 1].op ? t[i + 1].s : "";
+                if (!strcmp(w, "./configure") || !strcmp(base, "configure")) { sb->slow = 1; continue; }
+                if (!strncmp(w, "./", 2) || !strncmp(w, "../", 3) || !strcmp(base, "pytest") ||
+                    !strcmp(base, "ctest") || !strncmp(base, "python", 6) || !strcmp(base, "node") ||
+                    !strcmp(base, "ruby") || !strcmp(base, "perl") || !strcmp(base, "java") || !strcmp(base, "lua") ||
+                    !strcmp(base, "php") || !strcmp(base, "deno") || !strcmp(base, "bun") ||
+                    ((!strcmp(base, "bash") || !strcmp(base, "sh")) && next[0] && next[0] != '-'))
+                    sb->runs = 1;
+                if (!strcmp(base, "gcc") || !strcmp(base, "g++") || !strcmp(base, "cc") || !strcmp(base, "c++") ||
+                    !strncmp(base, "clang", 5) || !strcmp(base, "rustc") || !strcmp(base, "javac") || !strcmp(base, "tsc"))
+                    sb->builds = 1;
+                if (!strcmp(base, "make") || !strcmp(base, "cmake") || !strcmp(base, "ninja") || !strcmp(base, "meson") ||
+                    !strcmp(base, "cargo") || !strcmp(base, "go") || !strcmp(base, "npm") || !strcmp(base, "pip") ||
+                    !strcmp(base, "pip3")) {
+                    sb->builds = sb->slow = 1;
+                    for (int k = i + 1; k < n && !t[k].op; k++)
+                        if (!strcmp(t[k].s, "run") || !strcmp(t[k].s, "test") || !strcmp(t[k].s, "check") ||
+                            !strcmp(t[k].s, "start")) sb->runs = 1;
+                }
+                if (!strcmp(base, "sed")) in_sed = 1, sed_i = 0, sed_script = 0;
+                if (!strcmp(base, "tee")) in_tee = 1;
+                if (!strcmp(w, "cd") || !strcmp(w, "pushd")) in_cd = 1;
+                continue;
+            }
+            if (in_cd) {                                /* follow cd, so the files are found later */
+                char nd[512];
+                if (w[0] == '/' || w[0] == '~' || !dir[0]) snprintf(nd, sizeof nd, "%s", w);
+                else snprintf(nd, sizeof nd, "%.250s/%.250s", dir, w);
+                snprintf(dir, sizeof dir, "%s", nd);
+                in_cd = 0;
+                continue;
+            }
+            if (in_tee) { if (w[0] != '-') scan_file(sb, dir, w); continue; }
+            if (in_sed) {
+                if (w[0] == '-') {
+                    if (!strncmp(w, "-i", 2) || !strncmp(w, "--in-place", 10) || (w[1] != '-' && strchr(w, 'i'))) sed_i = 1;
+                    if (!strcmp(w, "-e") || !strcmp(w, "-f")) { sed_script = 1; i++; }
+                    continue;
+                }
+                if (!sed_script) { sed_script = 1; continue; }
+                if (sed_i) scan_file(sb, dir, w);
+            }
+        }
+        p = *e ? e + 1 : e;
+    }
+}
+
+/* the time a block may take: a program that waits for keys would wait forever */
+static int block_timeout(const BlockScan *sb) {
+    if (!sb->runs) return CMD_TIMEOUT;
+    return sb->slow ? CMD_TIMEOUT / 2 : RUN_TIMEOUT;
+}
+
+static int still_to_do_term(const BlockScan *sb, const char *resp, int *wrote, int *ran);
 static const char *KEYS_NAME[] = { "\"name\"", NULL };
 static const char *KEYS_CMD[] = { "\"command\"", "\"cmd\"", NULL };
 static const char *KEYS_QUERY[] = { "\"query\"", "\"name\"", "\"topic\"", NULL };
@@ -1803,6 +2105,7 @@ static int file_tool(const char *name, const char *args, int *always, Buf *resp)
 }
 
 /* ask, run, and build the <tool_response> text; returns 0 if the turn should stop */
+static int run_for_model(const char *cmd, int ok, const BlockScan *sb, Buf *resp);
 static int do_tool(const char *json, int *always, Buf *resp) {
     buf_str(resp, "<tool_response>\n");
     char *name = json_arg(json, KEYS_NAME);
@@ -1847,6 +2150,18 @@ static int do_tool(const char *json, int *always, Buf *resp) {
     }
     free(name);
     int ok = approve(cmd, always);
+    BlockScan sb;
+    scan_block(cmd, &sb);
+    int go_on = run_for_model(cmd, ok, &sb, resp);
+    buf_str(resp, "</tool_response>");
+    free(cmd);
+    interrupted = !go_on;
+    return go_on;
+}
+
+/* run an approved command (ok: 1 yes, 0 refused, -1 cancelled) and put what happened in resp
+ * for the model; 0 when the subject stopped it */
+static int run_for_model(const char *cmd, int ok, const BlockScan *sb, Buf *resp) {
     int go_on = 1;
     if (ok < 0) {
         buf_str(resp, "The subject cancelled the command.\n");
@@ -1858,9 +2173,9 @@ static int do_tool(const char *json, int *always, Buf *resp) {
         Buf out = { 0 };
         buf_add(&out, "", 0);
         int timed_out = 0;
-        int runs_prog = (strstr(cmd, "./") || strstr(cmd, "python")) && !strstr(cmd, "make") && !strstr(cmd, "cmake") &&
-                        !strstr(cmd, "cargo") && !strstr(cmd, "configure");
-        cmd_timeout = runs_prog ? RUN_TIMEOUT : CMD_TIMEOUT;
+        int runs_prog = sb->runs;
+        cmd_timeout = block_timeout(sb);
+        for (int f = 0; f < sb->nf; f++) ft_snapshot(sb->files[f]);   /* /undo brings them back */
         int rc = run_command(cmd, &out, &timed_out);
         int stopped_by_user = interrupted;
         char st[96];
@@ -1879,12 +2194,32 @@ static int do_tool(const char *json, int *always, Buf *resp) {
         if (timed_out && runs_prog)
             buf_str(resp, "(It was still running: an interactive program such as a game waits for the keyboard, and "
                           "here it has none. It started fine. Tell the subject how to run it themselves, with the "
-                          "folder and the command.)\n");
+                          "folder and the command, in words and without a bash block.)\n");
         free(out.s);
         if (stopped_by_user) go_on = 0;
     }
+    return go_on;
+}
+
+/* a ```bash block from the code core: approved (its box is on screen already when she typed it
+ * there), then run in the subject's shell, in the current folder */
+static int do_terminal(const char *block, int boxed, const BlockScan *sb, int *always, Buf *resp) {
+    buf_str(resp, "<tool_response>\n");
+    const char *b = block;
+    while (*b == ' ' || *b == '\n' || *b == '\t') b++;
+    if (!*b) {
+        if (boxed) printf("\033[33m  \xe2\x94\x94\xe2\x94\x80\033[0m \033[2m(empty)\033[0m\n");
+        buf_str(resp, "Error: the bash block was empty. Put the commands inside it.\n</tool_response>");
+        return 1;
+    }
+    if (!boxed) {
+        box_top("GLaDOS, in your terminal");
+        box_lines(block, "\033[1m");
+    }
+    int ok = ask(always, "run it");
+    int go_on = run_for_model(block, ok, sb, resp);
+    if (sb->nf && ok > 0) printf("\033[2m  [ /undo puts back the files it wrote ]\033[0m\n");
     buf_str(resp, "</tool_response>");
-    free(cmd);
     interrupted = !go_on;
     return go_on;
 }
@@ -1950,6 +2285,7 @@ static void usage(void) {
            "  --coder      use only the code core (make chat CODER=1); --no-coder never loads it\n"
            "               (default: code questions load it, a few other messages go back; /model)\n"
            "  --no-draft   do not use the code core's fast helper model (about 1.7x faster replies)\n"
+           "  --json-tools the code core uses JSON tool calls instead of working in the terminal\n"
            "  --device cpu|gpu|both  where the model runs (default: both when chatglad was built\n"
            "               with make chat GPU=..., as many layers on the GPU as fit; also CHATGLAD_DEVICE)\n"
            "  --no-voice   start silent (make voice gives her a voice; /voice toggles it)\n"
@@ -2358,6 +2694,22 @@ static int still_to_do(const char *call, const char *resp, int *wrote) {
     return todo;
 }
 
+/* the same for a shell block: done once it has written code and then run it without errors,
+ * or written only notes; *wrote and *ran carry over between blocks */
+static int still_to_do_term(const BlockScan *sb, const char *resp, int *wrote, int *ran) {
+    if (strstr(resp, "The subject refused") || strstr(resp, "The subject cancelled") || strstr(resp, "stopped by the subject"))
+        return 0;
+    const char *st = strstr(resp, "[exit status ");
+    int rc = st ? atoi(st + 13) : 1;
+    int timed_out = strstr(resp, "[stopped after") != NULL;
+    if (sb->writes && !sb->code && rc == 0 && !*wrote) return 0;     /* a README, a note: nothing to run */
+    if (sb->code) *wrote = 1;
+    if (!*wrote) return 1;
+    if (sb->runs && timed_out) { *ran = 1; return 0; }  /* an interactive program waited for keys: it ran */
+    if (sb->runs && rc == 0) { *ran = 1; return 0; }
+    return 1;
+}
+
 static int steps_to_calls(const char *r, char **calls, int max) {
     size_t rn = strlen(r);
     const char *best = NULL;
@@ -2532,7 +2884,24 @@ static int tool_hint(const char *msg, Buf *out) {
         hints++;
     }
     int existing = (mentions_file(msg) || has_word(low, W_PLACE)) && !has_word(low, W_NEW);
-    if (has_word(low, W_MAKE) && (has_word(low, W_CODE) || names_language(low) || on_coder) && !has_word(low, W_SHOW)) {
+    /* on the code core, a follow-up order about the work at hand ("make it faster", "add a score") */
+    static const char *const W_FOLLOW[] = { "make it", "make the", "make them", "add ", "remove ", "delete ",
+        "put ", "use ", "replace ", "update ", "improve", "optimi", "speed up", "rewrite", "convert", "port it",
+        "let it", "let the", "now ", "hazlo", "haz que", "ponle", "pon ", "quita", "borra", "elimina", "mejora",
+        "optimiza", "reemplaza", "actualiza", "usa ", "ahora ", NULL };
+    int follow = on_coder && has_word(low, W_FOLLOW) && !strchr(low, '?') && !has_word(low, W_GENERAL);
+    int term = term_mode();
+    if ((has_word(low, W_MAKE) && (has_word(low, W_CODE) || names_language(low) || on_coder) && !has_word(low, W_SHOW)) ||
+        (follow && !has_word(low, W_SHOW))) {
+        if (term)
+            buf_str(out, existing || follow
+                    ? "(Note: this is a task on their files: do it in the terminal. Write the whole new file "
+                      "with cat > file <<'EOF' (sed -i only for a one-line change), then build and run it.)\n"
+                    : "(Note: this is a task: do it in the terminal. Make a new empty folder (exactly the one they "
+                      "named, if they named one), write the complete files with cat > file <<'EOF', build and run. "
+                      "Write the complete, working program they asked for, not a placeholder or a stub; a game must "
+                      "really be playable, with a goal, a score and a way to win or lose.)\n");
+        else
         buf_str(out, existing ? "(Note: this is a task on their files: read_file first, change it with edit_file, "
                                 "then build and test it with run_command. Do not only paste code.)\n"
                               : "(Note: this is a task: create it with write_file in a new empty folder (exactly "
@@ -2543,17 +2912,22 @@ static int tool_hint(const char *msg, Buf *out) {
         task = 2;                            /* make or change something: the code core acts until it runs */
     } else if (has_word(low, W_RUN) && !(has_word(low, W_GENERAL) && !mentions_file(msg))) {
         task = 1;
-        buf_str(out, "(Note: check it yourself: list_files/read_file and run_command, and read the real output "
-                     "before explaining.)\n");
+        buf_str(out, term ? "(Note: check it yourself in the terminal (ls, cat -n, build, run) and read the real "
+                            "output before explaining.)\n"
+                          : "(Note: check it yourself: list_files/read_file and run_command, and read the real output "
+                            "before explaining.)\n");
         hints++;
     }
     if (hints < 2 && existing) {
-        buf_str(out, "(Note: this is about files here: look with list_files/read_file before answering; do not "
-                     "guess their contents.)\n");
+        buf_str(out, term ? "(Note: this is about files here: look with ls and cat -n before answering; do not "
+                            "guess their contents.)\n"
+                          : "(Note: this is about files here: look with list_files/read_file before answering; do not "
+                            "guess their contents.)\n");
         hints++;
     }
     if (hints < 2 && has_word(low, W_STATE))
-        buf_str(out, "(Note: find out on this computer with run_command, unless the facts already say.)\n");
+        buf_str(out, term ? "(Note: find out on this computer with a command, unless the facts already say.)\n"
+                          : "(Note: find out on this computer with run_command, unless the facts already say.)\n");
     return task;
 }
 
@@ -2616,7 +2990,7 @@ static int web_ok;            /* web tools allowed (a browser exists, no --no-we
 
 static char *build_sys(int tools) {
     size_t sys_cap = strlen(TOOLS_PROMPT) + strlen(WEB_GUIDE) + strlen(TOOLS_PROMPT2) + strlen(WEB_TOOLS) +
-                     strlen(TOOLS_PROMPT3) + sizeof KNOW_LORE + sizeof KNOW_TERMINAL + sizeof KNOW_C +
+                     strlen(TOOLS_PROMPT3) + strlen(TERM_PROMPT) + sizeof KNOW_LORE + sizeof KNOW_TERMINAL + sizeof KNOW_C +
                      sizeof KNOW_LINUX + 1100 + strlen(sys_facts) + strlen(sys_extra) + 4096;
     char *sys = malloc(sys_cap);
     if (!sys) { perror("chatglad"); exit(1); }
@@ -2628,7 +3002,8 @@ static char *build_sys(int tools) {
                           sys_facts, on_coder ? "" : KNOW_LORE, on_coder ? "" : KNOW_TERMINAL, KNOW_LINUX, KNOW_C,
                           linux_topic_ids());   /* the code core: no lore or terminal manual, more room for code */
     if (sys_extra[0]) o += (size_t)snprintf(sys + o, sys_cap - o, "\nEXTRA NOTES FROM THE SUBJECT:\n%s\n", sys_extra);
-    if (tools)                        /* Qwen expects the tools last */
+    if (tools && on_coder && !json_tools) snprintf(sys + o, sys_cap - o, "%s", TERM_PROMPT);
+    else if (tools)                   /* Qwen expects the tools last */
         snprintf(sys + o, sys_cap - o, "%s%s%s%s%s", TOOLS_PROMPT, web ? WEB_GUIDE : "", TOOLS_PROMPT2,
                  web ? WEB_TOOLS : "", TOOLS_PROMPT3);
     else snprintf(sys + o, sys_cap - o, "\nYou cannot run commands in this chat. When the subject asks about "
@@ -2650,7 +3025,10 @@ static void build_base(History *h, int tools) {
     for (int i = 0; i < NEXAMPLES; i++) {
         hist_add(h, "user", EXAMPLES[i][0]);
         hist_add(h, "assistant", EXAMPLES[i][1]);
-        if (tools && i == 0) {
+        if (tools && i == 0 && on_coder && !json_tools) {
+            for (int k = 0; k < 4; k++) hist_add(h, k % 2 ? "assistant" : "user", TERM_TOOL_EXAMPLE[k]);
+            for (int k = 0; k < 4; k++) hist_add(h, k % 2 ? "assistant" : "user", TERM_CODE_EXAMPLE[k]);
+        } else if (tools && i == 0) {
             for (int k = 0; k < 4; k++) hist_add(h, k % 2 ? "assistant" : "user", TOOL_EXAMPLE[k]);
             for (int k = 0; k < 6; k++) hist_add(h, k % 2 ? "assistant" : "user", CODE_EXAMPLE[k]);
         }
@@ -2853,6 +3231,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--coder")) coder_mode = 1;
         else if (!strcmp(argv[i], "--no-coder")) coder_mode = 2;
         else if (!strcmp(argv[i], "--no-draft")) no_draft = 1;
+        else if (!strcmp(argv[i], "--json-tools")) json_tools = 1;
         else if (!strcmp(argv[i], "--cpu")) device = "cpu";
         else if (!strcmp(argv[i], "--gpu")) device = "gpu";
         else { fprintf(stderr, "chatglad: unknown option %s\n", argv[i]); usage(); return 1; }
@@ -2865,6 +3244,8 @@ int main(int argc, char **argv) {
     char model_path[PATH_MAX];
     const char *dm = getenv("CHATGLAD_DRAFT");
     if (dm && (!strcmp(dm, "off") || !strcmp(dm, "0") || !strcmp(dm, "no"))) no_draft = 1;
+    const char *tm = getenv("CHATGLAD_TERMINAL");
+    if (tm && (!strcmp(tm, "off") || !strcmp(tm, "0") || !strcmp(tm, "no"))) json_tools = 1;
     const char *cm = getenv("CHATGLAD_CODER");
     if (cm && (!strcmp(cm, "off") || !strcmp(cm, "0") || !strcmp(cm, "no"))) coder_mode = 2;
     else if (cm && !strcmp(cm, "only")) coder_mode = 1;
@@ -3182,15 +3563,19 @@ int main(int argc, char **argv) {
         int task = tools ? tool_hint(msg, &um) : 0;
         int nudged = 0, did_steps = 0, repeats = 0;   /* did_steps: times her steps were run for her */
         char *prev_call = NULL;
+        int prev_failed = 0;              /* the last step ended with an error */
         cut_at_tool_lines = tools;
         /* the code core on a task acts instead of explaining: each of her replies starts as a tool
          * call until what she wrote has been built and run without errors (or she has had enough tries) */
-        int agent = on_coder && tools && task == 2, need_act = agent, forced_left = MAX_STEPS - 2, wrote = 0;
+        /* 2: make or change something, 1: check something (run it, why does it fail): one step first */
+        int agent = on_coder && tools ? (task == 2 ? 2 : task == 1 ? 1 : 0) : 0;
+        int need_act = agent != 0, forced_left = MAX_STEPS - 2, wrote = 0, ran = 0, done_ok = 0;
+        int term = term_mode();
         buf_str(&um, msg);
         hist_add(&h, "user", um.s);
         free(um.s);
         for (int step = 0;; step++) {
-            force_prefix = need_act && forced_left > 0 ? FORCE_CALL : NULL;
+            force_prefix = need_act && forced_left > 0 ? (term ? FORCE_TERM : FORCE_CALL) : NULL;
             if (force_prefix) { forced_left--; c.smpl = c.smpl_precise; }
             Reply r = reply(&c, &h);
             force_prefix = NULL;
@@ -3238,7 +3623,12 @@ int main(int argc, char **argv) {
                 /* she pasted code or told them to run something: once, ask her to do it herself */
                 nudged = 1;
                 printf("\033[33m  \xe2\x96\xb8\033[0m \033[2mreminding her to do it with her tools\033[0m\n");
-                hist_add(&h, "user", "(Note from chatglad: you answered in the chat instead of doing the task. "
+                hist_add(&h, "user", term ?
+                                     "(Note from chatglad: you answered in the chat instead of doing the task. Do it "
+                                     "now in the terminal: one ```bash block that writes the files with "
+                                     "cat > file <<'EOF' ... EOF, builds and runs them. Do not repeat the code in "
+                                     "the chat.)" :
+                                     "(Note from chatglad: you answered in the chat instead of doing the task. "
                                      "Do it now with your tools, one call at a time, in exactly this format:\n"
                                      "<tool_call>\n{\"name\": \"write_file\", \"arguments\": {\"path\": \"folder/file.c\", "
                                      "\"content\": \"...\"}}\n</tool_call>\n"
@@ -3247,10 +3637,29 @@ int main(int argc, char **argv) {
             }
             if (!r.call) break;
             if (!tools) { free(r.call); break; }
+            BlockScan sb;
+            if (r.term) scan_block(r.call, &sb);
+            if (r.term && done_ok && !sb.writes) {
+                /* the work ran cleanly already: a block now is how to run it, for the subject */
+                printf("\033[33m  \xe2\x94\x94\xe2\x94\x80\033[0m \033[2m(how to run it yourself; not run again)\033[0m\n");
+                free(r.call);
+                break;
+            }
             if (step >= MAX_STEPS) {
                 printf("\033[2m[ that is enough tools for one question ]\033[0m\n");
                 free(r.call);
                 break;
+            }
+            if (r.term && prev_call && !strcmp(prev_call, r.call) && prev_failed && repeats < 1) {
+                /* the block that just failed, once more: it would fail the same way */
+                repeats++;
+                printf("\033[33m  \xe2\x94\x94\xe2\x94\x80\033[0m \033[2m(the same block that just failed; "
+                       "not run again)\033[0m\n");
+                hist_add(&h, "user", "<tool_response>\nNot run: this is exactly the block that just failed, and it would "
+                                     "fail the same way. Read the error above and change the commands; to change a "
+                                     "file, write the whole new file with cat > file <<'EOF' ... EOF.\n</tool_response>");
+                free(r.call);
+                continue;
             }
             if (prev_call && !strcmp(prev_call, r.call)) {
                 if (++repeats >= 2) {             /* the same call a third time: she is going round in circles */
@@ -3263,9 +3672,19 @@ int main(int argc, char **argv) {
             prev_call = strdup(r.call);
             Buf resp = { 0 };
             c.smpl = c.smpl_precise;           /* the answer now rests on a tool result */
-            int go_on = do_tool(r.call, &always, &resp);
-            if (agent) need_act = still_to_do(r.call, resp.s ? resp.s : "", &wrote);
+            int go_on;
+            if (r.term) {
+                go_on = do_terminal(r.call, r.boxed, &sb, &always, &resp);
+                if (agent == 2) need_act = still_to_do_term(&sb, resp.s ? resp.s : "", &wrote, &ran);
+                else need_act = 0;
+                if (agent == 2 && !need_act && ran) done_ok = 1;
+            } else {
+                go_on = do_tool(r.call, &always, &resp);
+                if (agent == 2) need_act = still_to_do(r.call, resp.s ? resp.s : "", &wrote);
+                else need_act = 0;
+            }
             free(r.call);
+            prev_failed = resp.s && (!strstr(resp.s, "[exit status 0]") || strstr(resp.s, "Error"));
             hist_add(&h, "user", resp.s);
             free(resp.s);
             if (!go_on) { printf("\033[2m[ interrupted ]\033[0m\n"); break; }
