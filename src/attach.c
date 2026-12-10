@@ -87,7 +87,14 @@ static void ring_replay(int fd) {
     for (size_t i = 0; i < n; i++) tmp[i] = ring[(ring_pos + RING - n + i) % RING];
     size_t start = 0;
     if (n == REPLAY) { char *nl = memchr(tmp, '\n', n); if (nl) start = (size_t)(nl - tmp) + 1; }
-    write_all(fd, tmp + start, n - start);
+    /* the detach request /bg printed is in there too: replayed, it would detach the client at once */
+    static const char seq[] = ATTACH_DETACH_SEQ;
+    size_t o = start, sl = sizeof seq - 1;
+    for (size_t i = start; i < n;) {
+        if (i + sl <= n && !memcmp(tmp + i, seq, sl)) { i += sl; continue; }
+        tmp[o++] = tmp[i++];
+    }
+    write_all(fd, tmp + start, o - start);
     free(tmp);
 }
 

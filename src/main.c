@@ -565,7 +565,9 @@ static int voice_saved_on(void) {
 }
 
 static void speak(const char *text) {
-    if (!A.voice_on || A.vt->ai_speaking) return;     /* chatglad is talking: she lets it */
+    /* chatglad open (it asks for clicks while it runs, until /exit or /bg): it has its own voice,
+     * so the core log stays silent; its remarks are still written */
+    if (!A.voice_on || A.vt->ai_speaking || A.vt->mouse_wanted) return;
     voice_begin();
     voice_feed(text, strlen(text));
     voice_feed("\n", 1);
@@ -684,6 +686,9 @@ static void track_key(wint_t ch, int is_key) {
 
 static void periodic(double t) {
     voice_poll();                         /* a finished remark's speech processes */
+    static int chat_was;                  /* chatglad just opened: a remark being read stops */
+    if (A.vt->mouse_wanted && !chat_was) voice_stop();
+    chat_was = A.vt->mouse_wanted;
     /* a remark when a command has quietly finished without errors */
     if (!A.success_checked && A.last_submit > 0 && t - A.last_submit > 1.2 && t - A.last_output > 0.4) {
         A.success_checked = 1;

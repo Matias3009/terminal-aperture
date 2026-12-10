@@ -254,7 +254,7 @@ cleared when you reboot. `/snippets` lists them.
 **Voice.** `make voice` gives her a voice: it downloads [Piper](https://github.com/rhasspy/piper)
 (2023.11.14-2, MIT, a fast offline text-to-speech program) and a voice, checks their hashes, and
 puts them in `models/`. It needs no AI: in aperture, `^] s` has her read her remarks aloud. chatglad
-also speaks its replies as they stream (and aperture stays quiet while it does), through a filter that
+also speaks its replies as they stream (and while chatglad is open, aperture's core log stops speaking: its remarks are still written, and the voice comes back after `/exit` or `/bg`), through a filter that
 makes the voice flat, metallic and slightly synthetic (comb filter, chorus, a little ring
 modulation, raised pitch). Code, commands, paths and symbols are not read aloud.
 
