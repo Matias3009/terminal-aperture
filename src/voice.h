@@ -14,6 +14,7 @@
  * $APERTURE_VOICE (a .onnx file, or 0 to turn the voice off), piper in PATH.
  * Returns 1 when the voice can be used; why it can't goes in why. */
 int voice_open(const char *model_dir, char *why, size_t why_cap);
+int voice_text_console(void);       /* a Linux tty without a desktop: the voice stays off */
 
 int voice_available(void);
 void voice_enable(int on);

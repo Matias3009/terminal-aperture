@@ -334,11 +334,9 @@ make voice VOICE=ljspeech   # another US English voice, public domain
 - `chatglad --no-voice` starts silent. `APERTURE_VOICE=off` disables it, or points at another
   Piper `.onnx` voice. `APERTURE_VOICE_FX=3` sets the filter.
 - `chatglad --say "Hello, test subject." --wav out.wav` speaks (or saves) a line and exits.
-- Audio plays through `pw-play`, `paplay` or `aplay`, whichever works (`APERTURE_PLAYER`
-  picks one). On a Linux console (a tty, no desktop session), where PipeWire and PulseAudio
-  usually aren't running, she falls back to ALSA directly (`aplay -D sysdefault`, then
-  `plughw:0,0`); your user needs to be in the `audio` group for that (`sudo usermod -aG audio
-  $USER`, then log in again). `^] s` says which player and device she uses. Piper needs about 300 MB of RAM, taken from the 6 GB limit.
+- Audio plays through `pw-play`, `paplay` or `aplay`, whichever is installed (`APERTURE_PLAYER`
+  picks one). On a Linux text console (a tty with no desktop session) the voice stays off.
+  Piper needs about 300 MB of RAM, taken from the 6 GB limit.
 - The voices are recordings of real readers made for open text-to-speech, not the game's voice:
   it sounds GLaDOS-like, not like GLaDOS.
 

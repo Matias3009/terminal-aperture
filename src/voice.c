@@ -23,7 +23,6 @@
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/wait.h>
-#include <time.h>
 #include <unistd.h>
 
 #ifndef M_PI
@@ -57,59 +56,6 @@ static int in_path(const char *prog, char *out, size_t cap) {
     return 0;
 }
 
-/* run the player for raw mono s16 at rate on stdin; spec is "path" or "path|alsa-device" */
-static void exec_player(const char *spec, int out_rate) {
-    char play[PATH_MAX], r[32], r2[32];
-    snprintf(play, sizeof play, "%s", spec);
-    char *dev = strchr(play, '|');
-    if (dev) *dev++ = 0;
-    snprintf(r, sizeof r, "--rate=%d", out_rate);
-    snprintf(r2, sizeof r2, "%d", out_rate);
-    const char *b = strrchr(play, '/');
-    b = b ? b + 1 : play;
-    if (!strcmp(b, "pw-play") || !strcmp(b, "pw-cat"))
-        execl(play, play, "--rate", r2, "--channels", "1", "--format", "s16", "-", (char *)NULL);
-    else if (!strcmp(b, "paplay"))
-        execl(play, play, "--raw", r, "--channels=1", "--format=s16le", (char *)NULL);
-    else if (dev)
-        execl(play, play, "-q", "-D", dev, "-t", "raw", "-f", "S16_LE", "-c", "1", "-r", r2, (char *)NULL);
-    else
-        execl(play, play, "-q", "-t", "raw", "-f", "S16_LE", "-c", "1", "-r", r2, (char *)NULL);
-    _exit(127);
-}
-
-/* does it really play? A tenth of a second of silence through it. On a text console (a Linux
- * tty) there is often no PipeWire or PulseAudio running, so pw-play and paplay are installed
- * but fail, and only ALSA works. */
-static int player_works(const char *spec) {
-    int p[2];
-    if (pipe(p)) return 0;
-    pid_t pid = fork();
-    if (pid < 0) { close(p[0]); close(p[1]); return 0; }
-    if (pid == 0) {
-        dup2(p[0], 0);
-        int dn = open("/dev/null", O_WRONLY);
-        if (dn >= 0) { dup2(dn, 1); dup2(dn, 2); }
-        for (int fd = 3; fd < 256; fd++) close(fd);
-        exec_player(spec, 22050);
-    }
-    close(p[0]);
-    static const char silence[4410];
-    signal(SIGPIPE, SIG_IGN);
-    if (write(p[1], silence, sizeof silence) < 0) { /* it may have died already */ }
-    close(p[1]);
-    int st = 0;
-    for (int i = 0; i < 150; i++) {                    /* up to 3 seconds */
-        pid_t w = waitpid(pid, &st, WNOHANG);
-        if (w == pid) return WIFEXITED(st) && WEXITSTATUS(st) == 0;
-        struct timespec ts = { 0, 20 * 1000 * 1000 };
-        nanosleep(&ts, NULL);
-    }
-    kill(pid, SIGKILL);
-    waitpid(pid, NULL, 0);
-    return 0;
-}
-
 /* "sample_rate": 22050 and "dataset": "kristin" from the voice's .json */
 static void read_config(const char *onnx) {
     char path[PATH_MAX + 8];
@@ -131,8 +77,18 @@ static void read_config(const char *onnx) {
     }
 }
 
+/* a Linux text console (no desktop session): no voice there */
+int voice_text_console(void) {
+    const char *t = getenv("TERM"), *x = getenv("DISPLAY"), *w = getenv("WAYLAND_DISPLAY");
+    return t && !strcmp(t, "linux") && !(x && *x) && !(w && *w);
+}
+
 int voice_open(const char *dir, char *why, size_t why_cap) {
     why[0] = 0;
+    if (voice_text_console()) {
+        snprintf(why, why_cap, "no voice on a text console");
+        return 0;
+    }
     const char *env = getenv("APERTURE_VOICE");
     if (env && (!strcmp(env, "0") || !strcasecmp(env, "off") || !strcasecmp(env, "no"))) {
         snprintf(why, why_cap, "turned off by APERTURE_VOICE");
@@ -157,30 +113,11 @@ int voice_open(const char *dir, char *why, size_t why_cap) {
     read_config(model);
     const char *pl = getenv("APERTURE_PLAYER");
     if (pl && *pl) { if (!in_path(pl, player, sizeof player)) snprintf(player, sizeof player, "%s", pl); }
-    else {
-        /* the first that really plays: a sound server, else ALSA's default, else the card itself */
-        static const char *const TRY[][2] = { { "pw-play", NULL }, { "paplay", NULL }, { "aplay", NULL },
-                                              { "aplay", "sysdefault" }, { "aplay", "plughw:0,0" } };
-        int found = 0, any = 0;
-        char path[PATH_MAX];
+    else if (!in_path("pw-play", player, sizeof player) && !in_path("paplay", player, sizeof player) &&
+             !in_path("aplay", player, sizeof player)) {
         player[0] = 0;
-        for (size_t i = 0; i < sizeof TRY / sizeof *TRY && !found; i++) {
-            if (!in_path(TRY[i][0], path, sizeof path)) continue;
-            any = 1;
-            char spec[PATH_MAX + 32];
-            if (TRY[i][1]) snprintf(spec, sizeof spec, "%.4000s|%s", path, TRY[i][1]);
-            else snprintf(spec, sizeof spec, "%.4000s", path);
-            if (player_works(spec)) { snprintf(player, sizeof player, "%.4000s", spec); found = 1; }
-        }
-        if (!found) {
-            if (!any) snprintf(why, why_cap, "no audio player found (install alsa-utils, pipewire or pulseaudio)");
-            else if (access("/dev/snd", F_OK) == 0 && access("/dev/snd", R_OK | X_OK) != 0)
-                snprintf(why, why_cap, "this user may not use the sound card (on a text console: "
-                                       "sudo usermod -aG audio $USER, then log in again)");
-            else snprintf(why, why_cap, "no player could play sound (tried pw-play, paplay and aplay; "
-                                        "is there a sound card, and is your user in the audio group?)");
-            return 0;
-        }
+        snprintf(why, why_cap, "no audio player found (install pipewire, pulseaudio or alsa-utils)");
+        return 0;
     }
     const char *f = getenv("APERTURE_VOICE_FX");
     if (f && isdigit((unsigned char)*f)) voice_set_fx(atoi(f));
@@ -197,12 +134,8 @@ int voice_fx(void) { return fx; }
 
 const char *voice_describe(void) {
     static char d[256];
-    char pl[PATH_MAX];
-    snprintf(pl, sizeof pl, "%s", player);
-    char *dev = strchr(pl, '|');
-    if (dev) *dev++ = 0;
-    const char *b = strrchr(pl, '/');
-    snprintf(d, sizeof d, "%s through %.40s%s%.40s", name, b ? b + 1 : pl, dev ? " on " : "", dev ? dev : "");
+    const char *b = strrchr(player, '/');
+    snprintf(d, sizeof d, "%s through %.60s", name, b ? b + 1 : player);
     return d;
 }
 
@@ -460,7 +393,18 @@ int voice_filter_main(int argc, char **argv) {
             close(p[1]);
             int dn = open("/dev/null", O_WRONLY);
             if (dn >= 0) { dup2(dn, 1); dup2(dn, 2); }
-            exec_player(play, out_rate);
+            char r[32], r2[32];
+            snprintf(r, sizeof r, "--rate=%d", out_rate);
+            snprintf(r2, sizeof r2, "%d", out_rate);
+            const char *b = strrchr(play, '/');
+            b = b ? b + 1 : play;
+            if (!strcmp(b, "pw-play") || !strcmp(b, "pw-cat"))
+                execl(play, play, "--rate", r2, "--channels", "1", "--format", "s16", "-", (char *)NULL);
+            else if (!strcmp(b, "paplay"))
+                execl(play, play, "--raw", r, "--channels=1", "--format=s16le", (char *)NULL);
+            else
+                execl(play, play, "-q", "-t", "raw", "-f", "S16_LE", "-c", "1", "-r", r2, (char *)NULL);
+            _exit(127);
         }
         close(p[0]);
         out = p[1];

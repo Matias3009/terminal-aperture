@@ -1442,6 +1442,7 @@ int main(int argc, char **argv) {
     A.last_quip = -100;
     quipnet_init();
     mind_init();
+    if (voice_text_console()) setenv("APERTURE_VOICE", "off", 1);   /* chatglad inside, too */
     A.last_rule = -1;
     A.last_dream = -1000;
     A.net_debug = getenv("APERTURE_QUIPNET_DEBUG") && (*getenv("APERTURE_QUIPNET_DEBUG") == '1' ||
