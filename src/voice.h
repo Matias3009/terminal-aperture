@@ -27,6 +27,7 @@ void voice_begin(void);
 void voice_feed(const char *text, size_t n);
 void voice_end(void);
 void voice_stop(void);              /* Ctrl+C, /voice off, exit */
+void voice_poll(void);              /* clean up after speech that has ended (call now and then) */
 
 /* speak text with the filter; to a WAV file when wav is not NULL. 0 on success */
 int voice_say(const char *text, const char *wav);

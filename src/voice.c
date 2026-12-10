@@ -195,6 +195,8 @@ static void reap(int block) {
     if (!pid_piper && !pid_filter) pg = 0;
 }
 
+void voice_poll(void) { if (pg > 0 && text_fd < 0) reap(0); }
+
 void voice_stop(void) {
     if (text_fd >= 0) { close(text_fd); text_fd = -1; }
     if (pg > 0) {

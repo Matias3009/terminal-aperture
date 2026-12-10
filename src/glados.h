@@ -16,6 +16,11 @@ const char *glados_quip(Quip q);
 Quip glados_classify_command(const char *line);
 /* What a line of program output deserves a remark about (or Q_NONE). */
 Quip glados_classify_output(const char *line);
+/* A command line that compiles or builds something (make, cmake, gcc, cargo build...),
+ * also inside "cd x && make". */
+int  glados_is_build_command(const char *line);
+/* A line of build output that reports an error. */
+int  glados_is_build_error(const char *line);
 /* Errors get the hazard symbol in the art panel. */
 int  glados_is_alarming(Quip q);
 

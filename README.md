@@ -38,11 +38,11 @@ make
 | Profile | Builds | Downloads |
 |---|---|---|
 | `0` | the aperture terminal only (the same as plain `make`) | nothing |
-| `1` | + chatglad, the local AI, with the small model (Qwen2.5 1.5B; about 2 GB of RAM) | 1.1 GB |
-| `2` | + the offline C/C++ reference she answers from (cppreference) | 1.1 GB |
+| `1` | + her voice (Piper, ljspeech): `^] s` reads her remarks aloud. No AI | 86 MB |
+| `2` | + chatglad, the local AI, with the small model (Qwen2.5 1.5B; about 2 GB of RAM) and the offline C/C++ reference she answers from (cppreference) | 1.1 GB |
 | `3` | the 4B model instead (Qwen3 4B): much better answers, and she can use the terminal (about 3.5 GB of RAM) | 2.4 GB |
-| `4` | + her voice (Piper, ljspeech) | 2.5 GB |
-| `5` | everything: both talk models, the reference, the voice and the code core (Qwen2.5 Coder 7B and its fast helper; up to 6.2 GB of RAM, and a 6.5 GB memory limit so all of it fits at once) | 8.4 GB |
+| `4` | + the code core (Qwen2.5 Coder 7B and its fast helper; up to 6.2 GB of RAM, and a 6.5 GB memory limit so all of it fits at once) | 7.4 GB |
+| `5` | everything: also the small model, for quick replies with `chatglad --small` | 8.4 GB |
 
 Before doing anything it lists every piece it will compile and download (what is already
 downloaded is marked as such), with the total size and the memory it needs, and asks
@@ -65,6 +65,7 @@ aperture [options] [-- command [args...]]
   -p         start with the side panel hidden
   -s LINES   scrollback lines (default 5000)
   -f         keep the real fastfetch/neofetch (by default they show aperture's fetch)
+  -V         read her remarks aloud (her voice: make PROFILE=1 or make voice)
   --fetch    print system information with the aperture logo, then exit
 ```
 
@@ -79,11 +80,16 @@ Everything goes to the program except the `Ctrl+]` prefix:
 | `^]` `t` | cycle theme (amber → chamber → lab) |
 | `^]` `p` | show/hide the side panel |
 | `^]` `m` | mute/unmute the commentary |
+| `^]` `s` | her voice on/off: she reads her remarks aloud (needs `make PROFILE=1` or `make voice`; remembered for next time, or start with `aperture -V`) |
 | `^]` `l` | clear the core log |
 | `^]` `[` or `Shift+PgUp` | scrollback (arrows, PgUp/PgDn, `g`/`G`, `q` to leave) |
 | `^]` `v` | paste what chatglad last copied (a snippet, `/copy`) |
 | `^]` `q` | quit |
 | `^]` `^]` | send a literal `^]` |
+
+When a build fails (`make`, `cmake`, `ninja`, `gcc`, `g++`, `clang`, `cargo build`, `go build`...,
+also after `cd build && make`), the art panel and the right end of the bottom bar flinch red for a
+moment at each error line.
 
 While chatglad runs, aperture takes the mouse so its clickable parts work, and the wheel
 scrolls back. Hold Shift to select text with the mouse as usual (most terminals).
@@ -246,7 +252,8 @@ cleared when you reboot. `/snippets` lists them.
 
 **Voice.** `make voice` gives her a voice: it downloads [Piper](https://github.com/rhasspy/piper)
 (2023.11.14-2, MIT, a fast offline text-to-speech program) and a voice, checks their hashes, and
-puts them in `models/`. chatglad then speaks her replies as they stream, through a filter that
+puts them in `models/`. It needs no AI: in aperture, `^] s` has her read her remarks aloud. chatglad
+also speaks its replies as they stream (and aperture stays quiet while it does), through a filter that
 makes the voice flat, metallic and slightly synthetic (comb filter, chorus, a little ring
 modulation, raised pitch). Code, commands, paths and symbols are not read aloud.
 

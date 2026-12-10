@@ -1,11 +1,11 @@
 # ---- what to build: make PROFILE=N (or profile=N), N from 0 to 5 --------------
 #   0  the aperture terminal only (the same as plain make)
-#   1  + chatglad, the local AI, with the small model (Qwen2.5 1.5B, 1.1 GB)
-#   2  + the offline C/C++ reference she answers from (cppreference)
-#   3  the bigger model instead (Qwen3 4B, 2.5 GB): much better answers, uses the terminal
-#   4  + her voice (Piper, ljspeech)
-#   5  everything: both talk models, the reference, the voice and the code core
-#      (Qwen2.5 Coder 7B and its fast helper, 5.4 GB more)
+#   1  + her voice (Piper, ljspeech, 86 MB): ^] s reads her remarks aloud; no AI
+#   2  + chatglad, the local AI, with the small model (Qwen2.5 1.5B, 1.1 GB) and the
+#      offline C/C++ reference she answers from (cppreference)
+#   3  the bigger model instead (Qwen3 4B, 2.4 GB): much better answers, uses the terminal
+#   4  + the code core (Qwen2.5 Coder 7B and its fast helper, 5 GB) and a 6.5 GB memory limit
+#   5  everything: also the small model (chatglad --small)
 # It first lists everything it will build and download, and asks; YES=1 skips the question.
 # GPU=vulkan|cuda|rocm and the other options below still apply.
 # sudo make install PROFILE=N installs what that profile built (and asks the same way).
@@ -32,7 +32,7 @@ ifeq ($(UNAME),Linux)
   LIBS += -lutil
 endif
 
-SRC = src/main.c src/vt.c src/art.c src/glados.c src/fetch.c
+SRC = src/main.c src/vt.c src/art.c src/glados.c src/fetch.c src/voice.c
 OBJ = $(SRC:.c=.o)
 
 aperture: $(OBJ)
@@ -52,23 +52,23 @@ endif
 # each level is the one below plus more; PROFILE= stops the inner makes from recursing.
 # The plan script lists it all and asks: answering no (status 1) ends here quietly.
 P_MAKE = $(MAKE) PROFILE= profile=
-# profile 5 has everything at once: the code core (about 5.1 GB), its helper (0.8 GB) and the
-# voice (0.3 GB) need about 6.2 GB, so it gets a 6.5 GB limit unless MAX_RAM= is given
+# profiles 4 and 5 have everything at once: the code core (about 5.1 GB), its helper (0.8 GB)
+# and the voice (0.3 GB) need about 6.2 GB, so they get a 6.5 GB limit unless MAX_RAM= is given
 P5_RAM = $(if $(filter command line environment,$(origin MAX_RAM)),$(MAX_RAM),6656)
 PLAN = YES="$(YES)" sh scripts/profile.sh
 ASK = r=0; $(PLAN) $(1) "$(PROFILE)" "$(VOICE)" "$(PREFIX)" "$(GPU)" || r=$$?; \
 	if [ $$r = 1 ]; then exit 0; elif [ $$r != 0 ]; then exit $$r; fi
 profile:
-	@export MAX_RAM_SHOWN=$(if $(filter 5,$(PROFILE)),$(P5_RAM),$(MAX_RAM)); $(call ASK,build); \
+	@export MAX_RAM_SHOWN=$(if $(filter 4 5,$(PROFILE)),$(P5_RAM),$(MAX_RAM)); $(call ASK,build); \
 	case "$(PROFILE)" in \
 	0) $(P_MAKE) aperture ;; \
-	1) $(P_MAKE) chat DOCS=0 ;; \
-	2) $(P_MAKE) chat ;; \
-	3) $(P_MAKE) chat BIG=1 ;; \
-	4) $(P_MAKE) chat BIG=1 && $(P_MAKE) voice ;; \
+	1) $(P_MAKE) voice ;; \
+	2) $(P_MAKE) chat && $(P_MAKE) voice ;; \
+	3) $(P_MAKE) chat BIG=1 && $(P_MAKE) voice ;; \
+	4) $(P_MAKE) chat BIG=1 CODER=1 MAX_RAM=$(P5_RAM) && $(P_MAKE) voice ;; \
 	5) $(P_MAKE) chat MAX_RAM=$(P5_RAM) && $(P_MAKE) chat BIG=1 CODER=1 MAX_RAM=$(P5_RAM) && \
-	   $(P_MAKE) voice MAX_RAM=$(P5_RAM) ;; \
-	esac && echo "profile $(PROFILE) is built$(if $(filter 0,$(PROFILE)),: ./aperture,: start ./aperture and type chatglad)"
+	   $(P_MAKE) voice ;; \
+	esac && echo "profile $(PROFILE) is built: $(if $(filter 0,$(PROFILE)),./aperture,$(if $(filter 1,$(PROFILE)),./aperture then ^] s for her voice,start ./aperture and type chatglad))"
 
 # only what the profile has, even when more is downloaded here
 NO_EXTRA = I_MODELS=0 I_CODER=0
@@ -76,10 +76,10 @@ profile-install:
 	@$(call ASK,install); \
 	case "$(PROFILE)" in \
 	0) $(P_MAKE) install ;; \
-	1) $(P_MAKE) install-chat DOCS=0 $(NO_EXTRA) I_DOCS=0 I_VOICE=0 ;; \
-	2) $(P_MAKE) install-chat $(NO_EXTRA) I_VOICE=0 ;; \
-	3) $(P_MAKE) install-chat BIG=1 $(NO_EXTRA) I_VOICE=0 ;; \
-	4) $(P_MAKE) install-chat BIG=1 $(NO_EXTRA) ;; \
+	1) $(P_MAKE) install-voice ;; \
+	2) $(P_MAKE) install-chat $(NO_EXTRA) ;; \
+	3) $(P_MAKE) install-chat BIG=1 $(NO_EXTRA) ;; \
+	4) $(P_MAKE) install-chat BIG=1 CODER=1 I_MODELS=0 MAX_RAM=$(P5_RAM) ;; \
 	5) $(P_MAKE) install-chat BIG=1 CODER=1 MAX_RAM=$(P5_RAM) ;; \
 	esac
 
@@ -210,10 +210,17 @@ chat: aperture chatglad $(MODEL) $(CHAT_DOCS) $(CHAT_CODER)
 chat-big:
 	$(MAKE) chat BIG=1
 
-voice: chatglad models/piper/piper $(VOICE_FILE)
+# her voice needs no AI: aperture reads her remarks aloud with it (^] s), chatglad its replies
+voice: aperture models/piper/piper $(VOICE_FILE)
 	ln -sf voice-$(VOICE).onnx models/voice.onnx
 	ln -sf voice-$(VOICE).onnx.json models/voice.onnx.json
-	@echo "GLaDOS has a voice ($(VOICE)). Try: ./chatglad --say 'Hello, and again, welcome.'"
+	@echo "GLaDOS has a voice ($(VOICE)): in ./aperture, ^] s reads her remarks aloud (or aperture -V)."
+
+# the terminal and her voice, without chatglad (make install PROFILE=1)
+install-voice: voice install
+	mkdir -p $(DESTDIR)$(PREFIX)/share/aperture && cp -r models/piper $(DESTDIR)$(PREFIX)/share/aperture/
+	install -m644 models/voice.onnx $(DESTDIR)$(PREFIX)/share/aperture/voice.onnx
+	install -m644 models/voice.onnx.json $(DESTDIR)$(PREFIX)/share/aperture/voice.onnx.json
 
 models/piper/piper:
 	mkdir -p third_party models
@@ -240,7 +247,7 @@ $(LLAMA_BUILD)/src/libllama.a: $(LLAMA_DIR)/CMakeLists.txt
 
 # recompile chatglad.o when MAX_RAM changes (the limit is compiled in)
 RAM_STAMP   := $(shell echo '$(MAX_RAM)' > .maxram.new; cmp -s .maxram.new .maxram || mv -f .maxram.new .maxram; rm -f .maxram.new; echo .maxram)
-src/chatglad.o: $(RAM_STAMP) src/chatglad.c src/knowledge.h src/fetch.h src/reference.h src/linuxdoc.h src/games.h src/voice.h src/lineedit.h src/filetools.h src/webtools.h src/attach.h $(LLAMA_BUILD)/src/libllama.a
+src/chatglad.o: src/chatglad.c $(RAM_STAMP) src/knowledge.h src/fetch.h src/reference.h src/linuxdoc.h src/games.h src/voice.h src/lineedit.h src/filetools.h src/webtools.h src/attach.h $(LLAMA_BUILD)/src/libllama.a
 	$(CC) $(CFLAGS) -DCHATGLAD_MAX_RAM_MB=$(MAX_RAM) -I$(LLAMA_DIR)/include -I$(LLAMA_DIR)/ggml/include -c -o $@ $<
 
 src/reference.o: src/reference.c src/reference.h src/linuxdoc.h
@@ -342,4 +349,4 @@ clean:
 distclean: clean
 	rm -rf third_party models
 
-.PHONY: install chat chat-big voice coder install-chat clean distclean profile profile-install
+.PHONY: install chat chat-big voice coder install-chat install-voice clean distclean profile profile-install

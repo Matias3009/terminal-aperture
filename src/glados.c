@@ -211,6 +211,60 @@ Quip glados_classify_command(const char *line) {
     return Q_NONE;
 }
 
+/* ---- builds: an error while compiling makes the art flash red ------------- */
+
+static int build_word(const char *w, const char *rest) {
+    static const char *const ALWAYS[] = { "make", "gmake", "cmake", "ninja", "meson", "gcc", "g++", "cc", "c++",
+        "clang", "clang++", "rustc", "javac", "tsc", "mvn", "gradle", "./gradlew", "scons", "bazel", "zig",
+        "./configure", "autoreconf", "ld", "as", "nasm", "ghc", "nvcc", NULL };
+    for (int i = 0; ALWAYS[i]; i++) if (!strcmp(w, ALWAYS[i])) return 1;
+    if (!strncmp(w, "gcc-", 4) || !strncmp(w, "g++-", 4) || !strncmp(w, "clang-", 6)) return 1;
+    static const char *const SUB[] = { "build", "run", "test", "check", "install", NULL };
+    if (!strcmp(w, "cargo") || !strcmp(w, "go") || !strcmp(w, "dotnet") || !strcmp(w, "npm") ||
+        !strcmp(w, "pnpm") || !strcmp(w, "yarn") || !strcmp(w, "swift") || !strcmp(w, "zig"))
+        for (int i = 0; SUB[i]; i++) if (has_word(rest, SUB[i])) return 1;
+    return 0;
+}
+
+int glados_is_build_command(const char *line) {
+    char seg[512];
+    const char *p = line;
+    while (*p) {                          /* each part of "cd build && cmake .. && make" */
+        size_t n = strcspn(p, ";|&");
+        snprintf(seg, sizeof seg, "%.*s", (int)(n < sizeof seg ? n : sizeof seg - 1), p);
+        char *w = seg;
+        for (;;) {                        /* skip sudo, time, nice, env and VAR=value */
+            while (isspace((unsigned char)*w)) w++;
+            char first[64] = { 0 };
+            if (sscanf(w, "%63s", first) != 1) break;
+            if (!strcmp(first, "sudo") || !strcmp(first, "time") || !strcmp(first, "nice") ||
+                !strcmp(first, "env") || !strcmp(first, "command") || strchr(first, '=')) {
+                w += strlen(first);
+                continue;
+            }
+            if (build_word(first, w + strlen(first))) return 1;
+            break;
+        }
+        p += n;
+        while (*p == ';' || *p == '|' || *p == '&') p++;
+    }
+    return 0;
+}
+
+int glados_is_build_error(const char *line) {
+    static const char *const ERR[] = { "error:", "error[", "Error:", "Error ", "ERROR", "FAILED", "fatal error",
+        "undefined reference", "ld returned", "CMake Error", "make: ***", "make[", "ninja: build stopped",
+        "error TS", "BUILD FAILURE", "Could not compile", "could not compile", NULL };
+    for (int i = 0; ERR[i]; i++) {
+        const char *m = strstr(line, ERR[i]);
+        if (!m) continue;
+        if (!strcmp(ERR[i], "make[") && !strstr(line, "Error")) continue;   /* make[1]: Entering... */
+        if (!strcmp(ERR[i], "Error ") && !strstr(line, "***")) continue;    /* only make's "*** ... Error 2" */
+        return 1;
+    }
+    return 0;
+}
+
 Quip glados_classify_output(const char *line) {
     if (strstr(line, "command not found") || strstr(line, "is not recognized as") ||
         strstr(line, "Unknown command")) return Q_NOTFOUND;

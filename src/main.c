@@ -23,6 +23,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -36,6 +37,7 @@
 #include "art.h"
 #include "fetch.h"
 #include "glados.h"
+#include "voice.h"
 #include "vt.h"
 
 #define VERSION "1.0"
@@ -98,7 +100,12 @@ typedef struct {
     Art art;
     ArtShape art_override;
     double art_until;
+    double flash_until;            /* a build error: the art and the bar's corner flash red */
+    int building;                  /* the last command compiles something */
     Log log;
+
+    /* her voice for the remarks (^] s; make PROFILE=1 or make voice) */
+    int voice_on, voice_tried;
 
     /* commentary bookkeeping */
     char inbuf[512];
@@ -333,6 +340,9 @@ static void on_text(void *u, uint32_t ch) {
     if (ch == '\n') {
         A.outline[A.outlen] = 0;
         double t = elapsed();
+        /* a compile error: a quick red flash, like a flinch (at most every ~0.6 s) */
+        if (A.building && !A.vt->alt_active && t > A.flash_until + 0.25 && glados_is_build_error(A.outline))
+            A.flash_until = t + 0.35;
         if (!A.vt->alt_active && !A.cmd_commented && t - A.last_submit < 4.0) {
             Quip q = glados_classify_output(A.outline);
             if (q != Q_NONE && say(q)) A.cmd_commented = 1;
@@ -505,13 +515,92 @@ static void read_pty(void) {
 
 /* ---- commentary --------------------------------------------------------- */
 
+/* ---- her voice ------------------------------------------------------------
+ * The remarks can be read aloud with the same voice as chatglad's (Piper and the
+ * GLaDOS filter). Piper and the voice live next to aperture (models/, from make
+ * voice) or in PREFIX/share/aperture (make install). ^] s turns it on or off, and
+ * the choice is kept in ~/.config/aperture/voice. */
+
+static void voice_conf_path(char *out, size_t cap) {
+    const char *x = getenv("XDG_CONFIG_HOME"), *h = getenv("HOME");
+    if (x && *x) snprintf(out, cap, "%s/aperture/voice", x);
+    else snprintf(out, cap, "%s/.config/aperture/voice", h ? h : ".");
+}
+
+static int voice_setup(char *why, size_t cap) {
+    if (A.voice_tried) return voice_available();
+    A.voice_tried = 1;
+    char self[512] = "", dir[600];
+    ssize_t n = readlink("/proc/self/exe", self, sizeof self - 1);
+    if (n > 0) self[n] = 0;
+    char *sl = strrchr(self, '/');
+    if (sl) *sl = 0; else snprintf(self, sizeof self, ".");
+    snprintf(dir, sizeof dir, "%s/models", self);                      /* the source tree */
+    char probe[700];
+    snprintf(probe, sizeof probe, "%s/voice.onnx", dir);
+    if (access(probe, R_OK) != 0) snprintf(dir, sizeof dir, "%s/../share/aperture", self);   /* installed */
+    int ok = voice_open(dir, why, cap);
+    if (ok) voice_enable(1);
+    return ok;
+}
+
+static void voice_save(int on) {
+    char path[600], d[600];
+    voice_conf_path(path, sizeof path);
+    snprintf(d, sizeof d, "%s", path);
+    char *sl = strrchr(d, '/');
+    if (sl) { *sl = 0; char *p2 = strrchr(d, '/'); if (p2) { *p2 = 0; mkdir(d, 0755); *p2 = '/'; } mkdir(d, 0755); }
+    FILE *f = fopen(path, "w");
+    if (f) { fputs(on ? "on\n" : "off\n", f); fclose(f); }
+}
+
+static int voice_saved_on(void) {
+    char path[600], v[8] = "";
+    voice_conf_path(path, sizeof path);
+    FILE *f = fopen(path, "r");
+    if (!f) return 0;
+    if (!fgets(v, sizeof v, f)) v[0] = 0;
+    fclose(f);
+    return !strncmp(v, "on", 2);
+}
+
+static void speak(const char *text) {
+    if (!A.voice_on || A.vt->ai_speaking) return;     /* chatglad is talking: she lets it */
+    voice_begin();
+    voice_feed(text, strlen(text));
+    voice_feed("\n", 1);
+    voice_end();
+}
+
+static void toggle_voice(double t) {
+    char why[200] = "";
+    if (!A.voice_on && !voice_setup(why, sizeof why)) {
+        log_push(&A.log, t, 1, "no voice: %s. make PROFILE=1 (or make voice) gives her one.",
+                 why[0] ? why : "Piper or the voice file is missing");
+        return;
+    }
+    A.voice_on = !A.voice_on;
+    voice_save(A.voice_on);
+    if (A.voice_on) {
+        log_push(&A.log, t, 1, "voice on: %s", voice_describe());
+        const char *hello = "Oh good. Now I can say it out loud.";
+        log_push(&A.log, t, 0, "%s", hello);
+        speak(hello);
+    } else {
+        voice_stop();
+        log_push(&A.log, t, 1, "voice off. the silence is noted.");
+    }
+}
+
 static int say(Quip q) {
     if (q == Q_NONE || A.quiet || A.log.muted) return 0;
     double t = elapsed();
     int alarm = glados_is_alarming(q);
     if (t - A.last_quip < (alarm ? 2.0 : 6.0)) return 0;
     A.last_quip = t;
-    log_push(&A.log, t, 0, "%s", glados_quip(q));
+    const char *quip = glados_quip(q);
+    log_push(&A.log, t, 0, "%s", quip);
+    speak(quip);
     if (alarm) { A.art_override = ART_HAZARD; A.art_until = t + 4.5; }
     if (q == Q_THANKS) { A.art_override = ART_HEART; A.art_until = t + 5; }
     return 1;
@@ -560,6 +649,7 @@ static void submit_line(void) {
     A.inlen = 0; A.in_uncertain = 0;
     A.last_submit = elapsed();
     A.cmd_commented = 0; A.success_checked = 0;
+    A.building = glados_is_build_command(line);
     Quip q = glados_classify_command(line);
     if (q != Q_NONE && random() % 100 < chance(q) && say(q)) A.cmd_commented = 1;
 }
@@ -593,6 +683,7 @@ static void track_key(wint_t ch, int is_key) {
 }
 
 static void periodic(double t) {
+    voice_poll();                         /* a finished remark's speech processes */
     /* a remark when a command has quietly finished without errors */
     if (!A.success_checked && A.last_submit > 0 && t - A.last_submit > 1.2 && t - A.last_output > 0.4) {
         A.success_checked = 1;
@@ -791,6 +882,7 @@ static void draw_art(double t) {
 
     short bg = tc(th->bg, th->bg8);
     int p_lo = pair_for(tc(th->art_lo, th->art8), bg), p_hi = pair_for(tc(th->art_hi, th->art8), bg);
+    if (t < A.flash_until) { p_lo = pair_for(tc(160, COLOR_RED), bg); p_hi = pair_for(tc(196, COLOR_RED), bg); }
     int y0 = A.logh;
     for (int r = 0; r < rows; r++)
         for (int c = 0; c < cols; c++) {
@@ -811,7 +903,7 @@ static void draw_bar(double t) {
     char left[256], right[160];
     int secs = (int)t;
     if (A.prefix)
-        snprintf(left, sizeof left, " ^] COMMAND:  t theme   p panel   m mute   l clear log   [ scrollback   q quit   ^] send ^]");
+        snprintf(left, sizeof left, " ^] COMMAND:  t theme   p panel   m mute   s voice   l clear log   [ scrollback   q quit   ^] send ^]");
     else if (A.dead)
         snprintf(left, sizeof left, " SESSION ENDED:  q leave aperture   r or Enter respawn");
     else if (A.scroll_mode)
@@ -820,10 +912,15 @@ static void draw_bar(double t) {
         snprintf(left, sizeof left, " APERTURE SCIENCE   subject #%04d   %s   %02d:%02d:%02d",
                  A.subject, A.dead ? "no session" : A.booting ? "booting" : "session live",
                  secs / 3600, secs / 60 % 60, secs % 60);
-    snprintf(right, sizeof right, "%s  ^] menu ", th->name);
+    snprintf(right, sizeof right, "%s%s  ^] menu ", A.voice_on ? "voice  " : "", th->name);
     put_str(y, 0, A.W, left, A_BOLD, bar);
     int rl = (int)strlen(right);
-    if ((int)strlen(left) + rl + 2 < A.W) put_str(y, A.W - rl, rl, right, A_BOLD, bar);
+    int flash = t < A.flash_until;
+    int corner = flash ? pair_for(tc(231, COLOR_WHITE), tc(196, COLOR_RED)) : bar;
+    if ((int)strlen(left) + rl + 2 < A.W) {
+        if (flash) fill(y, A.W - rl - 1, 1, rl + 1, corner);
+        put_str(y, A.W - rl, rl, right, A_BOLD, corner);
+    } else if (flash) fill(y, A.W - 12, 1, 12, corner);
 }
 
 static void draw(void) {
@@ -947,6 +1044,7 @@ static void prefix_command(wint_t ch, int is_key) {
         A.log.muted = !A.log.muted;
         log_push(&A.log, t, 1, A.log.muted ? "commentary muted. it will be noted." : "commentary resumed");
         break;
+    case 's': toggle_voice(t); break;
     case 'l': log_clear(&A.log); break;
     case 'v': paste_clip(); break;
     case '[': enter_scroll(); break;
@@ -1096,15 +1194,18 @@ static void usage(const char *argv0) {
            "  -f         keep the real fastfetch/neofetch (by default they show aperture's fetch)\n"
            "  --fetch    print system information with the aperture logo, then exit\n"
            "  -h         this help\n\n"
-           "inside: ^] t theme, ^] p panel, ^] m mute, ^] [ scrollback (or Shift+PgUp),\n"
+           "  -V         read her remarks aloud (make PROFILE=1 or make voice; ^] s toggles it)\n"
+           "inside: ^] t theme, ^] p panel, ^] m mute, ^] s voice, ^] [ scrollback (or Shift+PgUp),\n"
            "        ^] l clear log, ^] q quit, ^] ^] send a literal ^]\n", VERSION, argv0);
 }
 
 int main(int argc, char **argv) {
     int skip_boot = 0, scrollback = 5000, opt;
     if (argc > 1 && !strcmp(argv[1], "--fetch")) return fetch_main(argc - 1, argv + 1);
+    if (argc > 1 && !strcmp(argv[1], "--voice-filter")) return voice_filter_main(argc, argv);   /* her voice's filter */
+    int want_voice = 0;
     A.panel = 1; A.master = -1;
-    while ((opt = getopt(argc, argv, "t:qnps:fh")) != -1) {
+    while ((opt = getopt(argc, argv, "t:qnps:fVh")) != -1) {
         switch (opt) {
         case 't':
             A.theme = -1;
@@ -1116,6 +1217,7 @@ int main(int argc, char **argv) {
         case 'p': A.panel = 0; break;
         case 's': scrollback = CLAMP(atoi(optarg), 0, 200000); break;
         case 'f': A.no_shims = 1; break;
+        case 'V': want_voice = 1; break;
         case 'h': usage(argv[0]); return 0;
         default: usage(argv[0]); return 2;
         }
@@ -1174,7 +1276,12 @@ int main(int argc, char **argv) {
     log_push(&A.log, t, 1, "chamber %s  //  subject %s", A.host, A.user);
     log_push(&A.log, t, 1, "display %dx%d  //  %s colour  //  theme %s", A.tcols, A.trows,
              A.c256 ? "256" : "8", T()->name);
-    if (!A.quiet) log_push(&A.log, t, 0, "%s", glados_quip(Q_GREET));
+    if ((want_voice || voice_saved_on()) && !A.quiet) {   /* -V, or left on last time */
+        char why[200] = "";
+        if (voice_setup(why, sizeof why)) A.voice_on = 1;
+        else if (want_voice) log_push(&A.log, t, 1, "no voice: %s", why[0] ? why : "Piper or the voice file is missing");
+    }
+    if (!A.quiet) { const char *g = glados_quip(Q_GREET); log_push(&A.log, t, 0, "%s", g); speak(g); }
 
     boot_prepare();
     if (skip_boot) { A.boot_i = boot_n; boot_finish(); }
@@ -1199,6 +1306,7 @@ int main(int argc, char **argv) {
     }
 
     if (A.child > 0) { kill(A.child, SIGHUP); waitpid(A.child, NULL, 0); }
+    voice_stop();
     endwin();
     shims_remove();
     fputs("\033[0 q", stdout);
