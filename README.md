@@ -94,7 +94,7 @@ outside aperture.
 ```bash
 make chat          # Qwen2.5 1.5B: 1.1 GB download, about 2 GB of RAM
 make chat BIG=1    # Qwen3 4B: 2.5 GB download, about 3.5 GB of RAM, much better, can use the terminal
-make chat BIG=1 CODER=1   # adds Qwen2.5 Coder 7B for code questions (4.7 GB more)
+make chat BIG=1 CODER=1   # adds Qwen2.5 Coder 7B for code questions, and its fast helper (5.4 GB more)
 ```
 
 This optional target downloads [llama.cpp](https://github.com/ggml-org/llama.cpp)
@@ -256,8 +256,9 @@ you> why does parser.c crash on empty input?
   ▸ now on the code core (Qwen2.5 Coder 7B Instruct, on the CPU); she re-reads her notes once
 ```
 
-- A switch takes a few seconds to load, and then she re-reads her notes. On a CPU that takes one
-  to several minutes; the thinking line shows how far she is. With a GPU it is quick.
+- A switch takes a few seconds to load. The first time, she then reads her notes, which takes one to
+  several minutes on a CPU (the thinking line shows how far she is); after that they come back from
+  a cache in about a second (see *Speed* below).
 - `/model` shows which core is on; `/model code` and `/model talk` pin one, `/model auto` lets
   her switch again. `chatglad --coder` starts on the code core only, `--no-coder` (or
   `CHATGLAD_CODER=off`) never loads it. `APERTURE_CODER_MODEL` points at another GGUF file.
@@ -265,13 +266,70 @@ you> why does parser.c crash on empty input?
   the talk core.
 - The code core always has the tools (files, commands, snippets), even when the small talk model
   has them off; `--no-tools` turns them off for both.
-- The code model is good at code but poor at calling tools: it tends to write the steps out
-  ("create the folder, save this as square.c, run gcc..."). So when she answers a task that way,
-  chatglad does those steps itself as tool calls: the code goes into a new folder with
-  `write_file`, and her build and run lines go to `run_command`, each shown and approved as usual.
-  She then reads the result and fixes what failed. A tool she names in plain text
-  (`run_command "make"`) is run as a real call too. If she only pastes code without steps,
-  chatglad reminds her once to use her tools.
+- The code model is good at code but poor at calling tools: left alone it writes a tutorial
+  ("Step 1: create the directory...") instead of doing it. So when you ask the code core to make
+  or change something, chatglad starts each of her replies with the tool call already open, and
+  she fills it in: she writes the files straight into the folder you named, builds, runs, reads the
+  errors and fixes them, one approved step at a time, until the program has run cleanly (or about
+  eighteen steps). Then she answers in words. A program that waits for the keyboard (a game) is
+  given 15 seconds; after that she knows it started fine and tells you how to run it yourself.
+- If she still writes a call her own way (bare JSON, or `run_command "make"` in plain text), it is
+  run as a real call, and if she only describes the steps, chatglad does them for her (the file
+  name and folder come from what she says, never from inside the code). Code in her replies is
+  never cut off half-way: the code core may write up to 1600 tokens, and long replies are only
+  ended at a sentence outside code.
+
+**Speed.** On a CPU, chatglad tries hard not to make you wait:
+
+- *Her notes are cached.* The system prompt, her reference notes and the tool examples are the
+  same at every start, so once they are read, the model's memory of them is saved to
+  `~/.cache/aperture/notes-*.kv` (or `$XDG_CACHE_HOME/aperture`) and loaded back in about a second.
+  The cache files are 90 to 470 MB each, depending on the core and on whether tools are on; the
+  six most recent are kept. Things that change (the time, uptime, memory and disk in use) are not
+  in the notes: they come with your first message, so a cached start never shows stale numbers.
+  A new model, prompt or memory size gives a new cache file by itself.
+- *The code core has a fast helper.* `make chat CODER=1` (or `make coder`) also fetches
+  [Qwen2.5-Coder-0.5B-Instruct](https://huggingface.co/Qwen/Qwen2.5-Coder-0.5B-Instruct-GGUF)
+  q8_0 (676 MB, Apache-2.0, hash checked) as `models/chatglad-draft.gguf`. It guesses the next
+  few tokens (up to 10, and stops guessing once it is less than 60% sure), and the 7B checks
+  them all in one pass, which on a CPU costs about as much as writing one token. Wherever the 7B
+  would have written something else, its own choice wins, so the replies are the same ones the
+  7B writes alone, only faster (speculative decoding). It takes about 0.8 GB more; when the memory
+  limit has no room for it, the startup line says so and she works without it.
+  `--no-draft` (or `CHATGLAD_DRAFT=off`) turns it off; `CHATGLAD_DRAFT=path` uses another
+  small model of the same family.
+- `CHATGLAD_TIMING=1` prints the speed of every reply on stderr.
+
+Measured on a 4-core Xeon (2.3 GHz) without a GPU, code core, Q4_K_M with 8-bit conversation memory:
+
+| | before | now |
+|---|---|---|
+| start with tools, notes already read once | 298 s | about 1 s |
+| writing a reply, short conversation | 4.5 tokens/s | 6.9 to 7.5 tokens/s (about 1.6x) |
+| writing a reply, with tools and a long conversation | not measured | 3.5 to 6.5 tokens/s |
+| raw generation, greedy, 200 tokens (benchmark) | 5.9 tokens/s | 10.5 tokens/s (1.7x) |
+
+4 threads was the fastest setting on that machine (3: 4.6 tokens/s, 2: 3.1), which is what chatglad
+uses. With a GPU everything is several times faster again.
+
+**Accuracy on code.** The code core samples close to its single best guess (temperature 0.2, no
+repetition penalty, since code repeats braces, indentation and names on purpose), and its rules
+ask for code that builds cleanly with warnings on: every header it uses (`<assert.h>` for
+`assert`, `<math.h>` with `-lm` for `sqrt`...), `int main(void)`, checked `malloc` and `fopen`,
+edge cases tested. With tools on she builds and runs what she writes, and fixes what fails.
+Code in her replies is shown exactly as written (an earlier filter for stray markdown ate the
+`**` in `n**0.5`). Code models often write `"%d\n"` inside a JSON tool call so that the `\n`
+becomes a real line break, splitting the C string; chatglad puts it back in C and C++ files
+(comments, `'\n'` and raw strings are left alone). The code core's notes leave out the world lore
+and the terminal manual, which leaves about 1000 more tokens of memory for your code, and when the
+conversation outgrows the memory her notes come back from the cache instead of being re-read.
+
+**Why no training.** Fine-tuning a 7B model needs a GPU with about 16 GB or more of video memory
+(a LoRA adapter) and hours of compute; on a CPU-only machine it would take weeks and give a worse
+model than the one Qwen already trained on trillions of tokens of code. What makes a local model
+write correct code here is better used at run time: reference lookups (cppreference, man pages),
+building and testing what it wrote, and the rules above. If you have such a GPU and want a
+GLaDOS-specific adapter, llama.cpp can load LoRA adapters, so it could be added later.
 
 **GPU or CPU.** By default llama.cpp is built for the CPU only. To use a graphics card:
 

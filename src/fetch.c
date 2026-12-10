@@ -341,18 +341,38 @@ static int gather_fields(Line *lines, int n) {
     return n;
 }
 
+/* facts that change from minute to minute: kept out of the cached part of the prompt */
+static int volatile_label(const char *l) {
+    return !strcmp(l, "Uptime") || !strcmp(l, "Memory") || !strcmp(l, "Disk (/)") || !strcmp(l, "Packages");
+}
+
+void fetch_live_facts(char *out, size_t cap) {
+    Line lines[MAXLINES];
+    int n = gather_fields(lines, 0);
+    time_t now = time(NULL);
+    char date[64];
+    strftime(date, sizeof date, "%A %d %B %Y, %H:%M", localtime(&now));
+    size_t o = (size_t)snprintf(out, cap, "Local date and time: %s\n", date);
+    for (int i = 0; i < n && o < cap; i++) {
+        if (!volatile_label(lines[i].label)) continue;
+        char *v = lines[i].value, *slash = strstr(v, " / "), *paren = strstr(v, " (");
+        if (slash && paren && paren > slash)
+            o += (size_t)snprintf(out + o, cap - o, "%s: %.*s used out of %.*s total,%s\n", lines[i].label,
+                                  (int)(slash - v), v, (int)(paren - slash - 3), slash + 3, paren);
+        else
+            o += (size_t)snprintf(out + o, cap - o, "%s: %s\n", lines[i].label, v);
+    }
+}
+
 void fetch_facts(char *out, size_t cap) {
     Line lines[MAXLINES];
     int n = gather_fields(lines, 0);
     char host[64] = "unknown";
     gethostname(host, sizeof host - 1);
     const char *u = getenv("USER");
-    time_t now = time(NULL);
-    char date[64];
-    strftime(date, sizeof date, "%A %d %B %Y, %H:%M", localtime(&now));
-    size_t o = (size_t)snprintf(out, cap, "Hostname: %s\nUser: %s\nLocal date and time: %s\n",
-                                host, u && *u ? u : "unknown", date);
+    size_t o = (size_t)snprintf(out, cap, "Hostname: %s\nUser: %s\n", host, u && *u ? u : "unknown");
     for (int i = 0; i < n && o < cap; i++) {
+        if (volatile_label(lines[i].label)) continue;
         char *v = lines[i].value, *slash = strstr(v, " / "), *paren = strstr(v, " (");
         if (slash && paren && paren > slash) {        /* "used / total (p%)" spelled out */
             o += (size_t)snprintf(out + o, cap - o, "%s: %.*s used out of %.*s total,%s\n", lines[i].label,

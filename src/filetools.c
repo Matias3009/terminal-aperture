@@ -291,7 +291,7 @@ char *ft_edit_result(const char *path, const char *old_text, const char *new_tex
     if (!*old_text) { free(data); *err = "old_text is empty"; return NULL; }
     char *at = strstr(data, old_text);
     if (!at) { free(data); *err = "old_text was not found in the file; read the file and copy the text exactly"; return NULL; }
-    if (strstr(at + 1, old_text)) { free(data); *err = "old_text occurs more than once; include more surrounding lines"; return NULL; }
+    if (strstr(at + 1, old_text)) { free(data); *err = "old_text occurs more than once; include more surrounding lines, or rewrite the whole file with write_file"; return NULL; }
     Str b = { 0 };
     add(&b, data, (size_t)(at - data));
     adds(&b, new_text);
