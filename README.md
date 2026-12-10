@@ -162,6 +162,9 @@ she looks instead of guessing. Greetings, lore and general explanations need no 
 - `y` allows, `n` refuses (she is told), `a` allows every change and command for the rest of the session.
   Pressed `a` by mistake? `/ask` makes her ask before every change again.
 - `/undo` reverts her last file change (up to 32 of them, newest first; a file she created is removed).
+- When she creates a file in a new folder, the chat moves into that folder, so the build runs there.
+- If she makes exactly the same tool call three times in a row, chatglad stops her and asks you
+  to tell her what to change.
 - Commands run without a keyboard (`sudo`, editors and pagers can't prompt), are stopped after
   60 seconds, and run in the chat's own folder: `cd` is remembered between commands.
 - She sees at most about 2.5 KB of each command's output and 5 KB of a file per read, and uses
@@ -260,8 +263,15 @@ you> why does parser.c crash on empty input?
   `CHATGLAD_CODER=off`) never loads it. `APERTURE_CODER_MODEL` points at another GGUF file.
 - It needs about 5 GB of RAM, inside the 6 GB limit. If it doesn't fit, she says so and stays on
   the talk core.
-- It works best with `BIG=1`: with the small talk model the tools are off unless you start
-  chatglad with `--tools`.
+- The code core always has the tools (files, commands, snippets), even when the small talk model
+  has them off; `--no-tools` turns them off for both.
+- The code model is good at code but poor at calling tools: it tends to write the steps out
+  ("create the folder, save this as square.c, run gcc..."). So when she answers a task that way,
+  chatglad does those steps itself as tool calls: the code goes into a new folder with
+  `write_file`, and her build and run lines go to `run_command`, each shown and approved as usual.
+  She then reads the result and fixes what failed. A tool she names in plain text
+  (`run_command "make"`) is run as a real call too. If she only pastes code without steps,
+  chatglad reminds her once to use her tools.
 
 **GPU or CPU.** By default llama.cpp is built for the CPU only. To use a graphics card:
 
