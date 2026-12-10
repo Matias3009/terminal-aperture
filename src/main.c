@@ -39,6 +39,7 @@
 #include "glados.h"
 #include "voice.h"
 #include "quipnet.h"
+#include "mind.h"
 #include "vt.h"
 
 #define VERSION "1.0"
@@ -124,6 +125,10 @@ typedef struct {
     double quip_times[8];                        /* her last remarks, for "talkative lately" */
     double dismissals, dismissed_at;             /* the subject silencing her, fading over ~10 minutes */
     int net_debug;                               /* APERTURE_QUIPNET_DEBUG=1: its choices in the log */
+
+    /* her own rules (mind.h): the one behind her last remark, and when she last developed */
+    int last_rule;
+    double rule_at, last_dream, last_tick;
 
     /* boot */
     int booting, boot_i;
@@ -357,7 +362,10 @@ static void on_text(void *u, uint32_t ch) {
             A.flash_until = t + 0.35;
         if (!A.vt->alt_active && !A.success_checked) {
             Quip q = glados_classify_output(A.outline);
-            if (q != Q_NONE || (A.cmd_build && glados_is_build_error(A.outline))) A.cmd_failed = 1;
+            if (q != Q_NONE || (A.cmd_build && glados_is_build_error(A.outline))) {
+                A.cmd_failed = 1;
+                mind_observe_error(A.outline);   /* her journal: errors that keep coming back */
+            }
             if (q == Q_NOTFOUND) {            /* gti, sl, claer: a typo rather than a missing program */
                 char w[64] = "";
                 sscanf(A.cmd_line, "%63s", w);
@@ -676,10 +684,36 @@ static int net_say(int event, Quip hint) {
         if (f) { fprintf(f, "%s  [%s]\n", line, A.cmd_line); fclose(f); }
         else log_push(&A.log, t, 1, "%s", line);
     }
-    if (q == Q_NONE) return 0;
+    /* her own rules: when the network wants a remark, one of hers may be the remark; when it
+     * doesn't, a rule she is sure of may still speak, now and then */
+    static const char *const MEV[] = { "typed", "output", "done", "failed", "idle", "ctrl-c", "bell" };
+    MindVars mv = { MEV[event], A.cmd_line, event == QE_OUTPUT ? A.outline : "", A.fail_streak, A.ok_streak,
+                    c.repeat, c.hour, c.duration };
+    int rule = -1;
+    double w = 0;
+    const char *own = mind_line(&mv, &rule, &w);
+    double r = (double)random() / ((double)RAND_MAX + 1.0);
+    if (own && q != Q_NONE && !glados_is_alarming(q) && r < w / (1 + w)) { /* hers, then */ }
+    else if (own && q == Q_NONE && t - A.last_quip > 10 && r < fmin(0.6, 0.3 * w) * exp(-c.dismissals)) { }
+    else own = NULL;
+    if (A.net_debug && own) {
+        const char *dbg = getenv("APERTURE_QUIPNET_DEBUG");
+        FILE *f = dbg && dbg[0] == '/' ? fopen(dbg, "a") : NULL;
+        if (f) { fprintf(f, "  her rule %d (weight %.2f) speaks\n", rule, w); fclose(f); }
+        else log_push(&A.log, t, 1, "her rule %d (weight %.2f) speaks", rule, w);
+    }
+    if (q == Q_NONE && !own) return 0;
     A.last_quip = t;
     memmove(A.quip_times + 1, A.quip_times, 7 * sizeof *A.quip_times);
     A.quip_times[0] = t;
+    if (A.last_rule >= 0) mind_feedback(A.last_rule, 0.2);   /* the one before went unchallenged */
+    A.last_rule = own ? rule : -1;
+    A.rule_at = t;
+    if (own) {
+        log_push(&A.log, t, 0, "%s", own);
+        speak(own);
+        return 1;
+    }
     if (q == Q_LATE) A.late_said = 1;
     const char *quip = glados_quip(q);
     log_push(&A.log, t, 0, "%s", quip);
@@ -694,6 +728,7 @@ static int net_say(int event, Quip hint) {
 static void dismissed(double t) {
     if (t - A.last_quip > 20) return;
     quipnet_feedback(0);
+    if (A.last_rule >= 0) { mind_feedback(A.last_rule, -1); A.last_rule = -1; }
     A.dismissals = faded_dismissals(t) + 1;
     A.dismissed_at = t;
 }
@@ -706,6 +741,7 @@ static void command_finished(int remark) {
     else { A.ok_streak++; A.fail_streak = 0; }
     A.prev_failed = failed;
     if (A.cmd_build) A.prev_build_failed = failed;
+    mind_observe_result(failed);
     A.success_checked = 1;
 }
 
@@ -751,8 +787,14 @@ static void submit_line(void) {
     snprintf(A.cmd_line, sizeof A.cmd_line, "%s", l);
     for (size_t n = strlen(A.cmd_line); n && A.cmd_line[n - 1] == ' '; n--) A.cmd_line[n - 1] = 0;
     if (!A.cmd_line[0]) { A.success_checked = 1; return; }   /* just Enter */
+    time_t now = time(NULL);
+    struct tm *lt = localtime(&now);
+    mind_observe_command(A.cmd_line, lt ? lt->tm_hour : 12);
     Quip q = glados_classify_command(line);
-    if (q == Q_THANKS && A.last_submit - A.last_quip < 120) quipnet_feedback(1);   /* her last remark landed */
+    if (q == Q_THANKS && A.last_submit - A.last_quip < 120) {   /* her last remark landed */
+        quipnet_feedback(1);
+        if (A.last_rule >= 0) { mind_feedback(A.last_rule, 2); A.last_rule = -1; }
+    }
     if (net_say(QE_SUBMIT, q)) A.cmd_commented = 1;
 }
 
@@ -784,6 +826,20 @@ static void track_key(wint_t ch, int is_key) {
     }
 }
 
+/* she develops: new rules from her journal, evolution of the old ones, replay (mind.h) */
+static void dream(double t, int asked) {
+    char report[300], quip[400];
+    A.last_rule = -1;                     /* rule numbers change */
+    A.last_dream = t;
+    int changed = mind_dream(report, sizeof report, quip, sizeof quip);
+    log_push(&A.log, t, 1, "%s", report);
+    if (changed && quip[0] && !A.quiet && !A.log.muted && !A.vt->mouse_wanted) {
+        log_push(&A.log, t, 0, "%s", quip);
+        speak(quip);
+    } else if (asked && !changed)
+        log_push(&A.log, t, 1, "nothing new to learn from yet. use the terminal; she is watching");
+}
+
 static void periodic(double t) {
     voice_poll();                         /* a finished remark's speech processes */
     static int chat_was;                  /* chatglad just opened: a remark being read stops */
@@ -799,6 +855,16 @@ static void periodic(double t) {
         A.idle_count++;
         A.next_idle = t + 300;
     }
+    /* how her remarks landed: twenty seconds without a complaint counts as tolerated */
+    if (t - A.last_tick > 1) {
+        A.last_tick = t;
+        quipnet_tick();
+        if (A.last_rule >= 0 && t - A.rule_at > 20) { mind_feedback(A.last_rule, 0.2); A.last_rule = -1; }
+    }
+    /* left alone for three minutes, with something new seen: she develops */
+    if (!A.booting && !A.vt->mouse_wanted && t - A.last_key > 180 && t - A.last_dream > 600 &&
+        mind_new_observations() >= 5)
+        dream(t, 0);
     /* the bell */
     if (A.vt->bell != A.bells_seen) {
         A.bells_seen = A.vt->bell;
@@ -1007,7 +1073,7 @@ static void draw_bar(double t) {
     char left[256], right[160];
     int secs = (int)t;
     if (A.prefix)
-        snprintf(left, sizeof left, " ^] COMMAND:  t theme   p panel   m mute   s voice   l clear log   [ scrollback   q quit   ^] send ^]");
+        snprintf(left, sizeof left, " ^] COMMAND:  t theme   p panel   m mute   s voice   l clear log   d develop   [ scrollback   q quit   ^] send ^]");
     else if (A.dead)
         snprintf(left, sizeof left, " SESSION ENDED:  q leave aperture   r or Enter respawn");
     else if (A.scroll_mode)
@@ -1151,6 +1217,7 @@ static void prefix_command(wint_t ch, int is_key) {
         break;
     case 's': toggle_voice(t); break;
     case 'l': dismissed(t); log_clear(&A.log); break;
+    case 'd': dream(t, 1); break;
     case 'v': paste_clip(); break;
     case '[': enter_scroll(); break;
     case 'q': A.running = 0; break;
@@ -1301,7 +1368,7 @@ static void usage(const char *argv0) {
            "  -h         this help\n\n"
            "  -V         read her remarks aloud (make PROFILE=1 or make voice; ^] s toggles it)\n"
            "inside: ^] t theme, ^] p panel, ^] m mute, ^] s voice, ^] [ scrollback (or Shift+PgUp),\n"
-           "        ^] l clear log, ^] q quit, ^] ^] send a literal ^]\n", VERSION, argv0);
+           "        ^] l clear log, ^] d she develops herself now, ^] q quit, ^] ^] send a literal ^]\n", VERSION, argv0);
 }
 
 int main(int argc, char **argv) {
@@ -1374,6 +1441,9 @@ int main(int argc, char **argv) {
     A.next_idle = 150;
     A.last_quip = -100;
     quipnet_init();
+    mind_init();
+    A.last_rule = -1;
+    A.last_dream = -1000;
     A.net_debug = getenv("APERTURE_QUIPNET_DEBUG") && (*getenv("APERTURE_QUIPNET_DEBUG") == '1' ||
                                                        *getenv("APERTURE_QUIPNET_DEBUG") == '/');
     A.last_submit = -100;
@@ -1382,6 +1452,7 @@ int main(int argc, char **argv) {
     double t = elapsed();
     log_push(&A.log, t, 1, "aperture terminal %s online", VERSION);
     log_push(&A.log, t, 1, "chamber %s  //  subject %s", A.host, A.user);
+    if (mind_broken_note()[0]) log_push(&A.log, t, 1, "%s", mind_broken_note());
     log_push(&A.log, t, 1, "display %dx%d  //  %s colour  //  theme %s", A.tcols, A.trows,
              A.c256 ? "256" : "8", T()->name);
     if ((want_voice || voice_saved_on()) && !A.quiet) {   /* -V, or left on last time */
@@ -1416,6 +1487,7 @@ int main(int argc, char **argv) {
     if (A.child > 0) { kill(A.child, SIGHUP); waitpid(A.child, NULL, 0); }
     voice_stop();
     quipnet_save();
+    mind_save();
     endwin();
     shims_remove();
     fputs("\033[0 q", stdout);

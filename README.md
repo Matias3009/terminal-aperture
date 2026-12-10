@@ -82,6 +82,7 @@ Everything goes to the program except the `Ctrl+]` prefix:
 | `^]` `m` | mute/unmute the commentary |
 | `^]` `s` | her voice on/off: she reads her remarks aloud (needs `make PROFILE=1` or `make voice`; remembered for next time, or start with `aperture -V`) |
 | `^]` `l` | clear the core log |
+| `^]` `d` | she develops herself now (see below; she also does it when left alone) |
 | `^]` `[` or `Shift+PgUp` | scrollback (arrows, PgUp/PgDn, `g`/`G`, `q` to leave) |
 | `^]` `v` | paste what chatglad last copied (a snippet, `/copy`) |
 | `^]` `q` | quit |
@@ -119,6 +120,39 @@ clean build is never called a segfault.
 - `APERTURE_QUIPNET_DEBUG=1 aperture` shows each decision in the log (`net failed: repeat 31%
   failstreak 14% ... -> repeat`); give it a file path instead to write them there.
 - While chatglad is open she leaves the talking to it.
+
+### She develops herself
+
+Besides the network, she writes her own rules, in Lisp, about you, and evolves them
+(`src/mind.c`, on a small sandboxed Lisp in `src/lisp.c`: no files, no commands, a step limit).
+
+- **She keeps a journal**, across sessions: the commands you use most, the ones that keep
+  failing for you, the error messages that keep coming back (`expected ... before ...`, with
+  names and numbers taken out), and how often you work at night.
+- **She dreams** when you leave her alone for three minutes (at most every ten, and only if she
+  saw something new), or when you press `^] d`. Then:
+  - she *invents* rules for what she noticed. A rule is a Lisp condition and some lines, e.g.
+    `(and (or (eq event 'output) (eq event 'failed)) (equal word "gcc"))` with
+    `"Failure number ~F for ~W. I'd read its documentation. Someone has to."` (`~W` the
+    command, `~F` its failures, `~U` its uses, `~E` the error, `~C` how often she has seen it);
+  - every rule has a *fitness*: a remark you let pass raises it a little, `thanks` raises it a
+    lot, and silencing her right after it (`^] l`, `^] m`, voice off) lowers it;
+  - *unfit rules retire*, and *fit ones reproduce*: the child's condition is mutated (genetic
+    programming on the s-expression: a string made more general, a threshold moved, a different
+    moment, a condition added or dropped), and so are its lines (a new one, or two good lines
+    spliced). Children that don't run cleanly are discarded. Lines from rules that proved
+    themselves become templates for her future rules;
+  - her network *replays* its recent remarks and how they landed, and learns from them again
+    (with a slight pull back towards what it was trained with, so it can't drift too far).
+  - The log reports it (`she developed: generation 3, 1 rule invented, 1 evolved, 0 retired...`)
+    and she may mention it.
+- **Her rules speak** alongside the network: when it wants to say something, a matching rule of
+  hers may supply the line instead (more often the fitter the rule); when it stays silent, a
+  rule she trusts can still speak now and then. Dangerous commands keep their warnings.
+- **It's all in `~/.config/aperture/mind.lisp`**, which she rewrites after each dream: her rules,
+  her templates and her journal, readable, with a header explaining the language. You can edit
+  it or add your own rules; they are kept and evolve like hers. If it stops parsing, she sets it
+  aside as `mind.lisp.broken` and starts over. Delete it to wipe her memory.
 
 When a build fails (`make`, `cmake`, `ninja`, `gcc`, `g++`, `clang`, `cargo build`, `go build`...,
 also after `cd build && make`), the art panel and the right end of the bottom bar flinch red for a
@@ -300,8 +334,11 @@ make voice VOICE=ljspeech   # another US English voice, public domain
 - `chatglad --no-voice` starts silent. `APERTURE_VOICE=off` disables it, or points at another
   Piper `.onnx` voice. `APERTURE_VOICE_FX=3` sets the filter.
 - `chatglad --say "Hello, test subject." --wav out.wav` speaks (or saves) a line and exits.
-- Audio plays through `pw-play`, `paplay` or `aplay`, whichever is installed (`APERTURE_PLAYER`
-  picks one). Piper needs about 300 MB of RAM, taken from the 6 GB limit.
+- Audio plays through `pw-play`, `paplay` or `aplay`, whichever works (`APERTURE_PLAYER`
+  picks one). On a Linux console (a tty, no desktop session), where PipeWire and PulseAudio
+  usually aren't running, she falls back to ALSA directly (`aplay -D sysdefault`, then
+  `plughw:0,0`); your user needs to be in the `audio` group for that (`sudo usermod -aG audio
+  $USER`, then log in again). `^] s` says which player and device she uses. Piper needs about 300 MB of RAM, taken from the 6 GB limit.
 - The voices are recordings of real readers made for open text-to-speech, not the game's voice:
   it sounds GLaDOS-like, not like GLaDOS.
 
@@ -566,6 +603,7 @@ src/vt.c      terminal state machine and screen model
 src/art.c     procedural ASCII art (iris, eye, hazard, heart)
 src/glados.c  remarks, command/output classification, typed log
 src/quipnet.c the micro neural network that decides when and what she says
+src/mind.c    her journal and self-written rules, and how they evolve (src/lisp.c runs them)
 tools/quipnet-train.c  trains it (make quipnet) and writes src/quipnet_weights.h
 src/fetch.c   the built-in fetch (aperture --fetch)
 src/chatglad.c  the optional local AI chat (make chat)

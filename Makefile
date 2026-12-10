@@ -32,7 +32,7 @@ ifeq ($(UNAME),Linux)
   LIBS += -lutil
 endif
 
-SRC = src/main.c src/vt.c src/art.c src/glados.c src/fetch.c src/voice.c src/quipnet.c
+SRC = src/main.c src/vt.c src/art.c src/glados.c src/fetch.c src/voice.c src/quipnet.c src/lisp.c src/mind.c
 OBJ = $(SRC:.c=.o)
 
 aperture: $(OBJ)
@@ -43,6 +43,9 @@ src/%.o: src/%.c src/vt.h src/art.h src/glados.h src/fetch.h
 
 src/main.o src/quipnet.o: src/quipnet.h
 src/quipnet.o: src/quipnet_weights.h
+src/main.o src/mind.o: src/mind.h
+src/lisp.o src/mind.o: src/lisp.h
+src/mind.o: src/quipnet.h
 
 # the quip network's weights (src/quipnet_weights.h is kept in git; this retrains it, ~15 s)
 quipnet: tools/quipnet-train.c src/quipnet.c src/quipnet.h src/glados.c src/glados.h

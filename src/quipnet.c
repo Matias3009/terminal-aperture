@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <sys/stat.h>
 
 static float squash(double v, double scale) { return (float)(1.0 - exp(-v / scale)); }   /* 0..1 */
@@ -110,6 +111,11 @@ static QuipNet net;
 static int learned;                  /* updates since the last save */
 static struct { int valid; float x[QN_IN]; unsigned char allowed[QN_OUT]; int out; } last;
 
+/* her recent remarks and how they landed, replayed when she dreams */
+#define QN_MEM 128
+static struct { float x[QN_IN]; unsigned char allowed[QN_OUT]; int out; float reward; time_t t; int settled; } mem[QN_MEM];
+static int mem_n, mem_last = -1;
+
 static int net_path(char *out, size_t cap, int make_dir) {
     const char *xdg = getenv("XDG_CONFIG_HOME"), *home = getenv("HOME");
     char dir[4096];
@@ -177,10 +183,19 @@ Quip quipnet_decide(const QnCtx *c, float *p_out) {
     memcpy(last.x, x, sizeof x);
     memcpy(last.allowed, allowed, sizeof allowed);
     last.out = out;
+    int slot = mem_n < QN_MEM ? mem_n++ : (int)(random() % QN_MEM);
+    memcpy(mem[slot].x, x, sizeof x);
+    memcpy(mem[slot].allowed, allowed, sizeof allowed);
+    mem[slot].out = out;
+    mem[slot].reward = 0;
+    mem[slot].t = time(NULL);
+    mem[slot].settled = 0;
+    mem_last = slot;
     return (Quip)out;
 }
 
 void quipnet_feedback(int good) {
+    if (mem_last >= 0) { mem[mem_last].reward = good ? 1.0f : -1.0f; mem[mem_last].settled = 1; }
     if (!last.valid) return;
     float target[QN_OUT] = { 0 };
     target[good ? last.out : QN_SILENT] = 1;
@@ -188,5 +203,36 @@ void quipnet_feedback(int good) {
     last.valid = 0;                   /* one lesson per remark */
     learned++;
     quipnet_save();
+}
+
+void quipnet_tick(void) {
+    time_t now = time(NULL);
+    for (int i = 0; i < mem_n; i++)
+        if (!mem[i].settled && now - mem[i].t >= 20) { mem[i].reward = 0.1f; mem[i].settled = 1; }   /* put up with */
+}
+
+int quipnet_dream(void) {
+    quipnet_tick();
+    int n = 0;
+    for (int pass = 0; pass < 3; pass++)
+        for (int i = 0; i < mem_n; i++) {
+            if (!mem[i].settled || mem[i].reward == 0) continue;
+            float target[QN_OUT] = { 0 };
+            float r = mem[i].reward;
+            target[r > 0 ? mem[i].out : QN_SILENT] = 1;
+            qn_learn(&net, mem[i].x, mem[i].allowed, target, r > 0 ? 0.01f * r : 0.02f * -r);
+            if (pass == 0) n++;
+        }
+    /* and a little pull back towards what she was born with, so she doesn't drift too far */
+    float *w = (float *)&net;
+    const float *w0 = (const float *)QN_WEIGHTS;
+    for (size_t k = 0; k < sizeof net / sizeof(float); k++) w[k] += 0.005f * (w0[k] - w[k]);
+    int keep = 0;                     /* what is still waiting for a verdict stays */
+    for (int i = 0; i < mem_n; i++) if (!mem[i].settled) mem[keep++] = mem[i];
+    mem_n = keep;
+    mem_last = -1;
+    learned++;
+    quipnet_save();
+    return n;
 }
 #endif

@@ -63,6 +63,8 @@ void quipnet_init(void);                   /* the built-in weights, then what it
 Quip quipnet_decide(const QnCtx *c, float *p_out);   /* Q_NONE: stay silent; p_out[QN_OUT] if not NULL */
 void quipnet_feedback(int good);           /* about her last remark: 0 unwelcome, 1 welcome */
 void quipnet_save(void);
+void quipnet_tick(void);                   /* remarks nobody complained about for 20 s count as tolerated */
+int quipnet_dream(void);                   /* replay recent remarks and how they landed; returns how many */
 const char *quipnet_name(int out);         /* short name of an output, for debugging */
 
 #endif
