@@ -1,0 +1,464 @@
+# Linux handbook for chatglad.
+#
+# Each topic starts with "@@ id | title", then a "keys:" line (words that
+# make the topic relevant on their own) and a "weak:" line (words that only
+# count when the message is clearly about the computer). The rest, up to the
+# next "@@", is the text the AI reads. Keep a topic under about 1700 bytes.
+# Lines starting with "#" before the first topic are ignored. Add your own
+# topics freely.
+
+@@ fhs | Linux directory layout
+keys: fhs /etc /var /usr /opt /proc /sys /dev /run /boot /srv /mnt /media
+weak: directory directories folder folders hierarchy layout
+/        the root of everything. /bin, /sbin, /lib are often symlinks into /usr ("merged usr").
+/usr/bin programs; /usr/lib libraries; /usr/share data, docs, man pages; /usr/include headers.
+/usr/local  software built and installed by hand (make install goes here by default).
+/etc     system configuration, plain text files (fstab, hostname, passwd, portage/...).
+/home    users' homes; /root is root's home.
+/var     changing data: /var/log logs, /var/cache caches, /var/lib program state,
+         /var/tmp temporary files kept across reboots. Gentoo: /var/db/pkg is the installed
+         package database, /var/lib/portage/world the list of packages you asked for.
+/tmp     temporary files, often a tmpfs in RAM, emptied at boot. /run runtime data (tmpfs).
+/boot    kernels (vmlinuz-*), initramfs images, bootloader files; /efi or /boot/efi the EFI partition.
+/dev     device files: /dev/sda, /dev/nvme0n1p2, /dev/null, /dev/zero, /dev/urandom, /dev/tty1.
+/proc    virtual: processes and kernel info (/proc/cpuinfo, /proc/meminfo, /proc/PID/).
+/sys     virtual: devices, drivers and kernel settings.
+/mnt, /media  mount points; /opt  self-contained add-on software; /srv data served by this machine.
+/usr/src/linux  the kernel sources on Gentoo (a symlink chosen with eselect kernel).
+
+@@ permissions | File permissions and ownership
+keys: chmod chown chgrp umask setuid setgid suid sgid sticky setfacl getfacl rwx
+weak: permission permissions denied owner ownership 755 644 640 600 700 777 750
+ls -l shows type and rights for user, group, others: -rwxr-x--- means the owner rwx, group r-x, others nothing.
+Octal digits add up r=4, w=2, x=1: chmod 640 file = owner read+write, group read, others nothing.
+Common: 755 programs and folders, 644 normal files, 600 private files (ssh keys), 700 private folders.
+chmod u+x script.sh, chmod -R g+w dir, chmod o-rwx file  (symbolic form: u g o a, + - =, r w x).
+On a folder, r lists names, w creates/deletes entries, x lets you enter it; a folder needs x to be used.
+chown user:group file, chown -R user: dir  (root only). chgrp group file.
+umask (often 022) removes rights from new files: new files 644, new folders 755.
+Special bits: setuid (4xxx, runs as the file owner, e.g. passwd), setgid (2xxx; on a folder new files
+inherit its group), sticky (1xxx; in /tmp only owners may delete their files).
+ACLs give extra users rights: setfacl -m u:alice:rw file, getfacl file.
+"Permission denied" running a script: chmod +x it, or the filesystem is mounted noexec.
+Never chmod -R 777 to fix problems: find which user needs which right instead.
+
+@@ users | Users, groups and sudo
+keys: useradd usermod userdel groupadd gpasswd passwd sudoers visudo doas /etc/passwd /etc/shadow /etc/group whoami newgrp
+weak: user users group groups account root administrator sudo su wheel
+whoami, id (your groups), groups alice.
+Create a user: useradd -m -G wheel,audio,video,usb -s /bin/bash alice && passwd alice
+Add to a group: usermod -aG docker alice   (-a appends; without it the user loses other groups).
+Group changes apply at the next login (or newgrp docker in the current shell).
+Delete: userdel -r alice (also removes the home). Lock: passwd -l alice.
+Files: /etc/passwd (accounts), /etc/shadow (password hashes, root only), /etc/group.
+sudo: edit with visudo and allow the wheel group: %wheel ALL=(ALL:ALL) ALL
+Gentoo: emerge --ask app-admin/sudo, or the smaller doas (app-admin/doas) with /etc/doas.conf:
+  permit persist :wheel
+su - opens a root login shell (needs the root password); sudo -i does it with your password.
+Run one command as another user: sudo -u postgres psql.
+Prefer sudo for single commands over staying in a root shell.
+
+@@ processes | Processes and signals
+keys: ps htop btop killall pkill pgrep sigterm sigkill sighup sigint renice nohup disown zombie
+weak: process processes signal signals pid hung frozen top kill jobs fg bg nice
+ps aux (all processes), ps -ef --forest (tree), pgrep -a firefox (find by name), pidof sshd.
+top: P sort by CPU, M by memory, k kill, q quit. htop is friendlier (F9 kill, F6 sort).
+kill PID sends SIGTERM (15): asks the program to exit cleanly. Wait a moment before escalating.
+kill -9 PID sends SIGKILL: cannot be caught or cleaned up after; last resort only.
+kill -HUP PID: many daemons reload their configuration. SIGINT (2) is Ctrl+C, SIGSTOP/SIGCONT pause/resume.
+killall name, pkill -f 'pattern in the command line'.
+Priority: nice -n 10 make -j8 (lower priority), renice -n 15 -p PID; ionice -c3 cmd for disk priority.
+Shell jobs: cmd & (background), Ctrl+Z (suspend), jobs, fg %1, bg %1, disown.
+Keep running after logout: nohup cmd > out.log 2>&1 &, or setsid, or run it inside tmux/screen.
+States in ps: R running, S sleeping, D uninterruptible disk wait (cannot be killed until the I/O ends),
+Z zombie (finished, but its parent has not collected it: fix or restart the parent), T stopped.
+/proc/PID/ has cmdline, status, environ and fd/ (open files). lsof -p PID lists open files.
+Which process uses a port: ss -ltnp 'sport = :8080', lsof -i :8080 or fuser 8080/tcp (needs root for other users' processes).
+
+@@ systemd | systemd services and journal
+keys: systemd systemctl journalctl daemon-reload loginctl hostnamectl timedatectl localectl
+weak: service services daemon timer unit units
+systemctl status sshd; systemctl start|stop|restart|reload sshd
+Start at boot: systemctl enable --now sshd   (disable --now to undo). systemctl is-enabled sshd.
+What failed: systemctl --failed; systemctl list-units --type=service; systemctl list-timers.
+Logs: journalctl -u sshd -b (this boot), -f (follow), -p err (errors only), -k (kernel),
+  -b -1 (previous boot), --since "1 hour ago", -e (jump to the end).
+A simple service, /etc/systemd/system/myapp.service:
+  [Unit]
+  Description=My app
+  After=network-online.target
+  [Service]
+  ExecStart=/usr/local/bin/myapp
+  Restart=on-failure
+  User=alice
+  [Install]
+  WantedBy=multi-user.target
+then systemctl daemon-reload && systemctl enable --now myapp.
+Override a packaged unit without editing it: systemctl edit nginx.
+User services (no root): systemctl --user enable --now syncthing.
+Power: systemctl reboot, poweroff, suspend. Targets: multi-user.target (text), graphical.target.
+
+@@ openrc | OpenRC services (Gentoo's default init)
+keys: openrc rc-service rc-update rc-status openrc-run /etc/init.d /etc/conf.d runlevel runlevels
+weak: service services daemon startup autostart
+rc-service sshd start|stop|restart|status   (or /etc/init.d/sshd start).
+Start at boot: rc-update add sshd default. Remove: rc-update del sshd default. List: rc-update show.
+What is running: rc-status (current runlevel), rc-status --all, rc-status --crashed.
+Runlevels: sysinit, boot (early: hostname, fsck, localmount), default (normal services), shutdown.
+Service settings live in /etc/conf.d/NAME (e.g. /etc/conf.d/hostname, /etc/conf.d/net); the
+scripts are in /etc/init.d/ (openrc-run scripts).
+Logs: OpenRC has no journal. Install and enable a system logger to get /var/log/messages:
+  emerge --ask app-admin/sysklogd && rc-update add sysklogd default   (or syslog-ng).
+Per-service output: rc_verbose=yes in /etc/rc.conf, or the service's own log file.
+Parallel start: rc_parallel="YES" in /etc/rc.conf.
+Network with netifrc: config_eth0="dhcp" in /etc/conf.d/net, then
+  ln -s net.lo /etc/init.d/net.eth0 && rc-update add net.eth0 default; or simply use dhcpcd or NetworkManager.
+Cron and display managers are services too: rc-update add cronie default; rc-update add display-manager default.
+A service that will not start: rc-service NAME status, read its log, try rc-service NAME zap then start.
+
+@@ portage | Gentoo: emerge, Portage and USE flags
+keys: emerge portage ebuild make.conf package.use package.accept_keywords package.mask package.unmask @world depclean eselect equery gentoolkit eix emaint
+weak: gentoo update upgrade install uninstall package packages use overlay overlays useflags
+Update everything (the standard full update): emerge --ask --verbose --update --deep --newuse @world
+  (short: emerge -avuDN @world). Sync the tree first: emerge --sync (or emaint sync -a); read news: eselect news read.
+Afterwards: emerge --ask --depclean, then emerge @preserved-rebuild if asked, and merge config
+changes with dispatch-conf (or etc-update).
+Install: emerge --ask cat/pkg. Remove: emerge --ask --deselect cat/pkg && emerge --ask --depclean
+(emerge -C removes forcibly and can break things that depend on it).
+Search: emerge --search name (slow), eix name (after eix-update), equery list '*name*'.
+Who owns a file: equery belongs /usr/bin/foo. Files of a package: equery files pkg. USE flags: equery uses pkg.
+USE flags switch optional features at build time. Global in /etc/portage/make.conf: USE="pulseaudio -gnome".
+Per package in /etc/portage/package.use/<any file>:  media-video/mpv vaapi -lua
+Testing versions: /etc/portage/package.accept_keywords/<file>:  app-editors/neovim ~amd64
+make.conf essentials: COMMON_FLAGS="-O2 -pipe -march=native", MAKEOPTS="-j8 -l8" (jobs = threads, but
+about 2 GB of RAM per job), ACCEPT_LICENSE="*", VIDEO_CARDS="amdgpu radeonsi" (or intel, nvidia),
+GENTOO_MIRRORS, FEATURES="parallel-fetch", EMERGE_DEFAULT_OPTS="--jobs=2".
+Binary packages save compile time: FEATURES="getbinpkg" with the official binhost (binrepos.conf).
+Overlays: emerge app-eselect/eselect-repository; eselect repository enable guru; emerge --sync guru.
+Pretend first: emerge -pv pkg shows versions and USE flags without building.
+
+@@ portage-trouble | Gentoo: fixing emerge problems
+keys: autounmask autounmask-write dispatch-conf etc-update preserved-rebuild build.log blocker blockers backtrack emerge-info module-rebuild
+weak: emerge failed failure error conflict slot blocked
+Read the whole message: emerge usually says what it wants.
+Needs USE or keyword changes: emerge --ask --autounmask-write pkg, then dispatch-conf to accept
+the changes in /etc/portage, then emerge again.
+Slot conflicts and blockers: emerge -avuDN @world --backtrack=100 often solves them. For
+"[blocks B]" one package must be removed first; emerge usually handles soft blockers itself.
+A package failed to build: its log is /var/tmp/portage/CATEGORY/PKG-VERSION/temp/build.log
+(look for the first "error:", not the last lines). Try MAKEOPTS="-j1" emerge -1 pkg to see a clean
+error, check free RAM (compilers get OOM-killed), and search the error text on bugs.gentoo.org.
+Continue an interrupted update: emerge --resume (skip the failed package: --resume --skipfirst).
+Missing libraries after an update: emerge @preserved-rebuild.
+After a kernel upgrade, rebuild external modules (nvidia-drivers, virtualbox): emerge @module-rebuild.
+A file collides with another package: equery belongs that file to see who owns it.
+Bug reports need: emerge --info and the build.log.
+Python targets: follow the news item; usually emerge -avuDN @world is enough after a sync.
+Clean old sources and packages: eclean-dist -d, eclean-pkg -d (from gentoolkit).
+
+@@ pkgmgr | Package managers compared
+keys: apt apt-get dpkg dnf yum rpm pacman yay paru zypper flatpak snap appimage
+weak: install uninstall package packages repository
+Task            Gentoo                       Debian/Ubuntu      Fedora            Arch
+refresh         emerge --sync                apt update         (automatic)       (with -Syu)
+upgrade all     emerge -avuDN @world         apt full-upgrade   dnf upgrade       pacman -Syu
+install         emerge -av cat/pkg           apt install pkg    dnf install pkg   pacman -S pkg
+remove          emerge --deselect + depclean apt purge pkg      dnf remove pkg    pacman -Rns pkg
+search          emerge -s name / eix         apt search         dnf search        pacman -Ss
+file owner      equery belongs /path         dpkg -S /path      rpm -qf /path     pacman -Qo /path
+package files   equery files pkg             dpkg -L pkg        rpm -ql pkg       pacman -Ql pkg
+orphans         emerge -a --depclean         apt autoremove     dnf autoremove    pacman -Rns $(pacman -Qdtq)
+On Arch never run pacman -Sy alone (partial upgrades break things). The AUR is used through helpers
+like yay or paru; read PKGBUILDs before building.
+Debian splits headers into -dev packages (libssl-dev); Gentoo and Arch ship headers with the library.
+Flatpak works everywhere: flatpak remote-add --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo,
+then flatpak install flathub org.mozilla.firefox; flatpak update.
+
+@@ kernel | The kernel and its modules
+keys: kernel uname lsmod modprobe modinfo rmmod dmesg sysctl menuconfig olddefconfig gentoo-sources gentoo-kernel genkernel installkernel vmlinuz /proc/config.gz
+weak: module modules driver drivers blacklist
+uname -r (running version), uname -a. Config of the running kernel: zcat /proc/config.gz (if enabled).
+Modules: lsmod, modprobe name (loads dependencies too), modprobe -r name, modinfo name.
+Load at boot: OpenRC modules="name" in /etc/conf.d/modules; systemd /etc/modules-load.d/name.conf.
+Blacklist: echo "blacklist nouveau" > /etc/modprobe.d/blacklist.conf. Options: options snd_hda_intel power_save=1.
+Messages: dmesg -T (human times), dmesg -w (follow), dmesg --level=err,warn.
+Tunables: sysctl -a; sysctl -w vm.swappiness=10; keep it in /etc/sysctl.d/99-local.conf.
+Gentoo, easiest: a distribution kernel, emerge --ask sys-kernel/gentoo-kernel-bin (or gentoo-kernel to build it),
+with sys-kernel/installkernel (USE dracut and grub) installing it into /boot and updating GRUB.
+Gentoo, manual: emerge sys-kernel/gentoo-sources; eselect kernel list; eselect kernel set N; cd /usr/src/linux;
+  copy the old config (cp /boot/config-OLD .config; make olddefconfig) or make menuconfig;
+  make -j$(nproc) && make modules_install && make install   (then the initramfs and GRUB, see boot).
+Find the driver a device needs: lspci -k shows "Kernel driver in use"; missing firmware shows in dmesg.
+Keep the previous kernel installed so you can boot it if the new one fails.
+After upgrading, rebuild out-of-tree modules: emerge @module-rebuild.
+
+@@ boot | Booting, GRUB and initramfs
+keys: grub grub-mkconfig grub-install update-grub efibootmgr uefi efi initramfs dracut bootloader systemd-boot /proc/cmdline chroot
+weak: boot booting startup kernel-panic panic
+Order: firmware (UEFI or BIOS) -> bootloader (GRUB, systemd-boot or EFI stub) -> kernel + initramfs ->
+init (OpenRC or systemd, PID 1) -> services -> login.
+GRUB settings: /etc/default/grub (GRUB_TIMEOUT, GRUB_CMDLINE_LINUX_DEFAULT="quiet"), then regenerate:
+  grub-mkconfig -o /boot/grub/grub.cfg   (Debian/Ubuntu: update-grub)
+Install GRUB on UEFI: grub-install --target=x86_64-efi --efi-directory=/efi (or /boot/efi);
+on Gentoo set GRUB_PLATFORMS="efi-64" in make.conf before emerging sys-boot/grub. UEFI entries: efibootmgr -v.
+Initramfs: dracut --kver VERSION --force (installkernel with USE=dracut runs it for you).
+Current kernel parameters: cat /proc/cmdline. Change them once: press e on the GRUB entry.
+Will not boot: pick the previous kernel under "Advanced options" in GRUB, or rescue from a live USB:
+  mount /dev/ROOT /mnt/gentoo; mount /dev/EFI /mnt/gentoo/efi; mount --types proc /proc /mnt/gentoo/proc;
+  mount --rbind /sys /mnt/gentoo/sys; mount --rbind /dev /mnt/gentoo/dev;
+  chroot /mnt/gentoo /bin/bash; source /etc/profile   -> then fix the kernel, fstab or GRUB.
+"Kernel panic: unable to mount root fs": wrong root= or missing storage/filesystem driver or initramfs.
+Boot failing on a disk: check UUIDs in /etc/fstab against blkid; add nofail to non-essential entries.
+
+@@ disks | Disks, partitions, filesystems and fstab
+keys: lsblk blkid umount fstab /etc/fstab fdisk gdisk cfdisk parted mkfs mkfs.ext4 mkfs.btrfs mkfs.vfat fsck findmnt smartctl fstrim
+weak: disk disks partition partitions filesystem space full drive usb ssd nvme mounting mount uuid df du
+lsblk -f (devices, filesystems, labels, UUIDs, mount points), blkid, findmnt.
+Free space: df -h; what uses it: du -xh --max-depth=1 / | sort -h (or ncdu). Inodes: df -i.
+Mount by hand: mkdir -p /mnt/usb && mount /dev/sdb1 /mnt/usb; umount /mnt/usb.
+"target is busy": something has a file open there: fuser -vm /mnt/usb or lsof +f -- /mnt/usb.
+Partition: fdisk /dev/sdb (or gdisk for GPT, cfdisk is menu-driven). Names: /dev/sda1, /dev/nvme0n1p1.
+Format (destroys the data!): mkfs.ext4 -L data /dev/sdb1; mkfs.vfat -F32 for EFI or USB sticks.
+Check: fsck -f /dev/sdb1, only while it is unmounted.
+/etc/fstab: <device> <mount point> <type> <options> <dump> <pass>, one per line, for example
+  UUID=3f6c...  /data  ext4  defaults,noatime  0 2
+Take the UUID from blkid, create the folder first (mkdir /data), pass is 1 for /, 2 for others, 0 to skip.
+Add nofail for disks that may be missing so boot does not stop. Test before rebooting: mount -a
+(systemd also needs systemctl daemon-reload). A typo in fstab can drop boot to an emergency shell.
+SSD trim: fstrim -av. Health: smartctl -a /dev/sda (smartmontools); NVMe: smartctl -a /dev/nvme0.
+
+@@ swap | Swap, swap files and zram
+keys: swapon swapoff mkswap zram zramctl zram-init zram-generator zswap swappiness swapfile
+weak: memory ram swap
+See it: swapon --show, free -h.
+Swap file: fallocate -l 4G /swapfile (on btrfs use btrfs filesystem mkswapfile); chmod 600 /swapfile;
+  mkswap /swapfile; swapon /swapfile; keep it in /etc/fstab:  /swapfile none swap defaults 0 0
+zram = compressed swap in RAM, very useful with little RAM (or for compiling on Gentoo):
+  by hand: modprobe zram; zramctl --find --size 4G --algorithm zstd; mkswap /dev/zram0; swapon -p 100 /dev/zram0
+  Gentoo OpenRC: emerge --ask sys-block/zram-init, set it up in /etc/conf.d/zram-init, rc-update add zram-init boot
+  systemd: zram-generator with /etc/systemd/zram-generator.conf ([zram0] zram-size = ram / 2).
+Give zram a higher priority (-p 100) than disk swap so it is used first.
+Swappiness (0-200, default 60): sysctl vm.swappiness=100 suits zram; lower values suit disk swap.
+zswap is different: a compressed cache in front of disk swap (kernel parameter zswap.enabled=1).
+Hibernation needs disk swap at least as large as used RAM plus resume= on the kernel command line.
+
+@@ network | Networking
+keys: ifconfig ss netstat nmcli nmtui networkmanager dhcpcd resolv.conf /etc/hosts iwd iwctl wpa_supplicant traceroute tracepath mtr nslookup netifrc
+weak: network networking internet wifi wi-fi ethernet dns connection connected offline lan ip ping curl wget dig port ports listening
+Addresses: ip a (ip addr). Routes: ip r. Links up/down: ip link set dev eth0 up.
+Test step by step: ping -c3 192.168.1.1 (router), ping -c3 1.1.1.1 (internet), ping -c3 gentoo.org (DNS).
+If IPs work but names do not, check /etc/resolv.conf (nameserver 1.1.1.1). Look up names: dig gentoo.org.
+Static by hand: ip addr add 192.168.1.50/24 dev eth0; ip route add default via 192.168.1.1.
+NetworkManager: nmcli device status; nmcli device wifi list; nmcli device wifi connect SSID password PASS; nmtui.
+iwd: iwctl station wlan0 scan; iwctl station wlan0 get-networks; iwctl station wlan0 connect SSID.
+Gentoo choices: dhcpcd alone (rc-update add dhcpcd default), NetworkManager, or netifrc (/etc/conf.d/net).
+Run only one network manager at a time; two fight over the interface.
+Open ports and listeners: ss -tulpn (sudo to see process names). Connections: ss -tunp.
+Which process uses port 8080: ss -ltnp 'sport = :8080', lsof -i :8080, or fuser 8080/tcp.
+Hostname: /etc/hostname (systemd: hostnamectl hostname NAME); OpenRC: hostname="NAME" in /etc/conf.d/hostname.
+Download: curl -LO URL or wget URL. Path to a host: tracepath host, mtr host.
+Wi-Fi interface missing: check lspci -k / lsusb for the driver, dmesg for missing firmware (linux-firmware), rfkill list.
+
+@@ firewall | Firewalls
+keys: nftables nft iptables ufw firewalld firewall-cmd
+weak: port ports block blocked open firewall
+See open ports first: ss -tulpn. Only listening services can be reached at all.
+nftables (modern): nft list ruleset. Minimal stateful rules (nft -f file):
+  table inet filter {
+    chain input { type filter hook input priority 0; policy drop;
+      ct state established,related accept; iif lo accept; tcp dport 22 accept;
+      icmp type echo-request accept; icmpv6 type { nd-neighbor-solicit, nd-router-advert, echo-request } accept }
+  }
+  Gentoo: emerge net-firewall/nftables; save with rc-service nftables save; rc-update add nftables default.
+iptables (legacy): iptables -L -n -v; iptables -A INPUT -p tcp --dport 22 -j ACCEPT.
+ufw (simple): ufw allow 22/tcp; ufw enable; ufw status verbose.
+firewalld: firewall-cmd --add-service=ssh --permanent; firewall-cmd --reload.
+When working over SSH, allow port 22 before setting a drop policy, or you lock yourself out.
+
+@@ ssh | SSH, keys and file copying
+keys: ssh sshd ssh-keygen ssh-copy-id ssh-agent ssh-add scp rsync sftp authorized_keys known_hosts sshd_config
+weak: remote server
+Connect: ssh alice@host (-p 2222 for another port, -v to debug).
+Keys: ssh-keygen -t ed25519 -C "laptop"; ssh-copy-id alice@host; then log in without a password.
+Agent: eval "$(ssh-agent)"; ssh-add ~/.ssh/id_ed25519.
+~/.ssh/config:
+  Host box
+      HostName 192.168.1.20
+      User alice
+      Port 2222
+      IdentityFile ~/.ssh/id_ed25519
+  then just: ssh box
+Permissions sshd insists on: ~/.ssh 700, private keys and authorized_keys 600.
+Server: /etc/ssh/sshd_config; after key login works set PasswordAuthentication no and PermitRootLogin no,
+then restart (rc-service sshd restart or systemctl restart sshd). Start at boot: rc-update add sshd default.
+Copy: scp file box:/tmp/; rsync -avP src/ box:/backup/src/ (a trailing slash on src copies its contents).
+Tunnel: ssh -L 8080:localhost:80 box (local 8080 -> box's port 80). Jump host: ssh -J gateway box.
+"REMOTE HOST IDENTIFICATION HAS CHANGED": the host key changed (reinstall or attack); verify, then
+ssh-keygen -R host.
+
+@@ logs | Logs
+keys: journalctl dmesg syslog syslog-ng sysklogd rsyslog /var/log logrotate xorg.0.log emerge.log
+weak: log logs error errors crash crashed
+systemd: journalctl -b (this boot), -b -1 (previous), -u NAME (one service), -f (follow), -p err, -k (kernel).
+OpenRC/Gentoo: no journal; a syslog daemon writes /var/log/messages: tail -f /var/log/messages.
+  Without sysklogd or syslog-ng installed and added to the default runlevel there is no such file.
+Kernel and hardware: dmesg -T, dmesg -w, dmesg --level=err,warn.
+Xorg: /var/log/Xorg.0.log or ~/.local/share/xorg/Xorg.0.log (errors are lines with (EE)).
+Portage: /var/log/emerge.log (history), build logs in /var/tmp/portage/.../temp/build.log.
+Login problems: /var/log/auth.log or journalctl -u sshd; failed logins: lastb; logins: last.
+Search logs: grep -i error /var/log/messages | tail -50; journalctl -p err -b.
+logrotate keeps logs from growing forever (/etc/logrotate.conf, /etc/logrotate.d/).
+A program's own errors usually appear when you run it from a terminal, which is the first thing to try.
+
+@@ shell | The shell (bash): pipes, redirection, variables
+keys: bash .bashrc .bash_profile .profile shebang pipefail heredoc
+weak: shell script scripts scripting variable variables command pipe pipes redirect redirection stdout stderr stdin alias export fish zsh
+cmd > file overwrites, >> appends, 2> errors only, > file 2>&1 (or &> file) both, < file input.
+cmd1 | cmd2 pipes output into input; tee file both shows and saves.
+$? is the last exit status: 0 means success. a && b runs b only if a worked; a || b only if it failed.
+Quotes: '...' literal; "..." expands $VAR and $(cmd); always quote "$var" holding paths with spaces.
+Globs: *.c, file?.txt, [abc], {a,b}.txt. Command substitution: today=$(date +%F).
+Variables: name=value (no spaces around =); export name so child programs see it; echo "$name".
+PATH: where commands are looked up; command -v cmd or type cmd tells which one runs.
+~/.bashrc runs for interactive shells, ~/.bash_profile for login shells (usually sourcing ~/.bashrc).
+Aliases: alias ll='ls -la' in ~/.bashrc. Reload: source ~/.bashrc.
+Keys: Ctrl+R search history, Ctrl+C interrupt, Ctrl+Z suspend, Ctrl+D end of input, Ctrl+L clear.
+Scripts: first line #!/bin/sh (or #!/bin/bash), chmod +x script.sh, run ./script.sh.
+  set -eu (stop on errors and unset variables; bash: set -euo pipefail).
+  for f in *.jpg; do echo "$f"; done;  if [ -f file ]; then ...; fi;  while read -r line; do ...; done < file
+Here-document: cat > file <<'EOF' ... EOF.
+
+@@ texttools | Text tools: grep, find, sed, awk and friends
+keys: grep egrep rg ripgrep sed awk xargs
+weak: search text replace count lines find sort uniq cut tr wc head tail less regex locate
+grep -rniE 'pattern' dir: -r recursive, -n line numbers, -i ignore case, -E extended regex,
+  -w whole words, -v invert, -l only file names, -C 3 context lines. ripgrep (rg) is a faster grep.
+find . -name '*.c' -type f; find / -xdev -size +500M; find . -mtime -1 (changed in the last day);
+  find . -name '*.o' -delete (careful); find . -name '*.log' -exec gzip {} +
+Many files safely: find . -name '*.txt' -print0 | xargs -0 wc -l.
+sed 's/old/new/g' file (print), sed -i 's/old/new/g' file (in place; -i.bak keeps a backup),
+  sed -n '10,20p' file (lines 10-20), sed '/^#/d' (drop comment lines).
+awk '{print $1}' file (first column), awk -F: '{print $1}' /etc/passwd, awk '$3 > 100' file.
+sort | uniq -c | sort -rn  counts repeated lines (most common first).
+cut -d: -f1,7 /etc/passwd; tr 'a-z' 'A-Z'; wc -l file; head -n 20; tail -n 50; tail -f log (follow).
+less file: /word searches, n next, G end, q quits.
+Regex basics: . any char, * repeat, ^ start, $ end, [0-9] class, \b word boundary (with -P or \< \> in grep).
+
+@@ archives | Archives and compression
+keys: tar gzip gunzip xz unxz zstd bzip2 unzip 7z p7zip tgz tar.gz tar.xz tar.zst
+weak: archive extract compress uncompress decompress zip
+Create: tar -czf backup.tar.gz dir/ (gzip), tar -cJf x.tar.xz dir/ (xz, smaller), tar --zstd -cf x.tar.zst dir/.
+Extract: tar -xf file.tar.* (any compression is detected); into a folder: tar -xf f.tar.gz -C /tmp/out.
+List: tar -tf file.tar.gz. Verbose: add v (tar -xvf).
+Single files: gzip f / gunzip f.gz, xz f / unxz f.xz, zstd f / unzstd f.zst (-k keeps the original).
+Zip: zip -r out.zip dir/; unzip in.zip -d dest/; unzip -l in.zip (list).
+7z: 7z x file.7z (Gentoo: app-arch/p7zip or app-arch/7zip). RAR: unrar x file.rar.
+Speed vs size: zstd is fast with good ratios, xz smallest but slow, gzip most compatible.
+Keep permissions when backing up as root: tar -cpzf; exclude: --exclude='*.o'.
+
+@@ cron | Scheduled jobs: cron, timers and at
+keys: crontab cronie anacron fcron atd
+weak: schedule scheduled daily hourly every at cron
+crontab -e edits your jobs; crontab -l lists them. Format: minute hour day-of-month month day-of-week command
+  30 2 * * *   /usr/local/bin/backup.sh     every day at 02:30
+  */15 * * * * cmd                          every 15 minutes
+  0 9 * * 1-5  cmd                          weekdays at 09:00
+  @reboot      cmd                          at boot
+Cron runs with a minimal PATH and no terminal: use full paths and log output:
+  ... /usr/local/bin/backup.sh >> /var/log/backup.log 2>&1
+Gentoo needs a cron daemon: emerge --ask sys-process/cronie && rc-update add cronie default && rc-service cronie start.
+anacron (part of cronie) runs missed daily jobs on machines that are not always on.
+systemd timers are the alternative there: a .timer unit (OnCalendar=daily) next to a .service.
+One-off later: echo "cmd" | at now + 1 hour (needs atd running); list with atq.
+crontab.guru-style check: the fields are min hour dom mon dow; Sunday is 0 or 7.
+
+@@ performance | Performance and troubleshooting
+keys: vmstat iostat iotop uptime loadavg oom-killer lsof strace perf ncdu ulimit sysstat
+weak: slow freeze frozen lag laggy hang memory cpu usage hot free oom freezes freezing compiling
+Load: uptime shows load averages (1, 5, 15 min); compare with the CPU count from nproc.
+CPU and memory hogs: top or htop (sort by CPU or MEM). Per process I/O: iotop.
+Memory: free -h; the "available" column is what matters, buff/cache is given back when needed.
+Swapping: vmstat 1 (si/so columns non-zero = swapping; wa = waiting for disk). Disks: iostat -x 1 (sysstat).
+Killed for memory: dmesg -T | grep -i -e oom -e killed. Fix: less parallel work (MAKEOPTS), add swap or zram.
+Disk full: df -h, then du -xh --max-depth=1 / | sort -h; deleted files still held open: lsof +L1.
+"No space left" with free space: inodes full (df -i) or a reserved-blocks/quota limit.
+What a program is doing: strace -f -p PID (system calls), perf top (where CPU time goes).
+"Too many open files": ulimit -n shows the limit; raise it in /etc/security/limits.conf.
+Temperatures: sensors (lm-sensors; run sensors-detect once). Throttling makes everything slow.
+Freezes with a desktop: switch to a TTY (Ctrl+Alt+F2) and look at top and dmesg; if the GUI is stuck,
+restarting the display manager is gentler than rebooting. Magic SysRq (Alt+SysRq+REISUB) reboots safely if enabled.
+
+@@ hardware | Hardware information and drivers
+keys: lspci lsusb lscpu lshw dmidecode hwinfo inxi lm-sensors linux-firmware nvidia nvidia-drivers amdgpu nouveau mesa vulkan glxinfo vulkaninfo rfkill
+weak: hardware gpu graphics driver drivers firmware cpu sensors
+lscpu (CPU), lspci -k (PCI devices and the kernel driver in use), lsusb (USB), lsblk (disks),
+lshw -short or inxi -F (summary), dmidecode -t memory (RAM slots, root only), sensors (temperatures).
+Missing firmware shows in dmesg ("failed to load ... firmware"): install sys-kernel/linux-firmware
+(Gentoo) or your distro's firmware package, then reboot or reload the module.
+Graphics on Gentoo: set VIDEO_CARDS in /etc/portage/make.conf before building the desktop:
+  AMD: VIDEO_CARDS="amdgpu radeonsi"; Intel: VIDEO_CARDS="intel"; NVIDIA: VIDEO_CARDS="nvidia"
+  (x11-drivers/nvidia-drivers, rebuilt with emerge @module-rebuild after kernel updates) or "nouveau".
+  Then emerge -avuDN @world to rebuild mesa and friends.
+Check acceleration: glxinfo -B (x11-apps/mesa-progs), vulkaninfo --summary.
+Wireless blocked: rfkill list, rfkill unblock wifi.
+Sound: ALSA devices aplay -l; with PipeWire: wpctl status; pavucontrol for a GUI mixer.
+Users usually need groups like video, audio (on non-logind systems), plugdev or usb for devices.
+
+@@ locale | Locale, time, timezone and keyboard
+keys: locale-gen locale.gen localectl localtime timedatectl hwclock ntp ntpd chrony chronyd openntpd keymap loadkeys setfont consolefont
+weak: language time clock date keyboard layout locale timezone
+See: locale, date, timedatectl (systemd).
+Gentoo locales: uncomment lines in /etc/locale.gen (es_ES.UTF-8 UTF-8), run locale-gen,
+  eselect locale list; eselect locale set N; env-update && source /etc/profile.
+systemd: localectl set-locale LANG=es_ES.UTF-8.
+Timezone, Gentoo OpenRC: ln -sf ../usr/share/zoneinfo/America/Argentina/Buenos_Aires /etc/localtime
+  (or echo the zone into /etc/timezone and emerge --config sys-libs/timezone-data). systemd: timedatectl set-timezone ZONE.
+Clock sync: chrony (emerge net-misc/chrony; rc-update add chronyd default) or ntpd/openntpd; systemd-timesyncd on systemd.
+Hardware clock: hwclock --systohc; dual boot with Windows: Windows expects local time, or set Linux's
+  clock="local" in /etc/conf.d/hwclock (OpenRC).
+Console keyboard: loadkeys es (now), keymap="es" in /etc/conf.d/keymaps (OpenRC), localectl set-keymap (systemd).
+X/Wayland keyboard: setxkbmap es, or the desktop's settings. Console font: setfont ter-v20n (media-fonts/terminus-font),
+consolefont="ter-v20n" in /etc/conf.d/consolefont.
+
+@@ build | Building software from source
+keys: autotools cmake meson pkg-config ldd ldconfig ld_library_path ld.so.conf
+weak: compile compiling build building source library libraries configure ninja
+Autotools: ./configure --prefix=/usr/local && make -j$(nproc) && sudo make install
+CMake: cmake -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build -j && sudo cmake --install build
+Meson: meson setup build && ninja -C build && sudo ninja -C build install
+Missing header or library at build time: install the package that provides it (Debian: the -dev package;
+Gentoo: the package itself, find it with e-file or the error's header name). pkg-config --cflags --libs gtk4
+prints the flags a library needs; "Package X was not found" means it is not installed or PKG_CONFIG_PATH misses it.
+"error while loading shared libraries: libfoo.so.1: cannot open shared object file": the library is
+not installed or not in the loader path. ldd ./prog shows which are missing. Add its folder to
+/etc/ld.so.conf.d/local.conf and run ldconfig (or LD_LIBRARY_PATH=/opt/foo/lib ./prog to test).
+Prefer packages over make install, which has no clean uninstall. On Gentoo write a small ebuild in a
+local overlay, or keep hand-built software in /usr/local or /opt.
+Compiler basics for C and C++ are in the C/C++ notes and cppreference.
+
+@@ desktop | Desktop, X11 and Wayland
+keys: x11 xorg wayland xrandr wlr-randr xinit startx .xinitrc sddm gdm lightdm display-manager compositor xdg_session_type
+weak: desktop display screen monitor resolution gui
+Which one: echo $XDG_SESSION_TYPE (x11 or wayland). DISPLAY is set under X11, WAYLAND_DISPLAY under Wayland.
+Display managers (graphical login): sddm (KDE), gdm (GNOME), lightdm.
+  OpenRC: DISPLAYMANAGER="sddm" in /etc/conf.d/display-manager, rc-update add display-manager default.
+  systemd: systemctl enable sddm.
+Without one: startx, with ~/.xinitrc ending in exec startplasma-x11 (or exec i3, etc.).
+Wayland sessions start from the display manager or a TTY (e.g. dbus-run-session startplasma-wayland, Hyprland, sway).
+Screens: xrandr (X11): xrandr --output HDMI-1 --mode 1920x1080 --right-of eDP-1;
+  Wayland uses the compositor's tools (kscreen-doctor, wlr-randr, swaymsg).
+Black screen or crash: switch to a TTY (Ctrl+Alt+F2), read ~/.local/share/xorg/Xorg.0.log or the display
+manager's log, check the GPU driver (see hardware), and that your user is in the video group if needed.
+Elogind (non-systemd) provides seats and sessions for desktops on OpenRC: rc-update add elogind boot.
+
+@@ tty | Virtual consoles (TTYs)
+keys: tty ttys tty1 tty2 chvt getty agetty openvt framebuffer fbcon
+weak: console consoles text-mode vt
+Ctrl+Alt+F1..F6 switch between text consoles; the graphical session is usually on F1, F2 or F7.
+From a console: chvt 3 switches to tty3. Inside a console Alt+F2 etc. also switches.
+Logins on consoles come from agetty: OpenRC with sysvinit configures them in /etc/inittab (c1..c6),
+openrc-init uses agetty.ttyN services, systemd uses getty@ttyN.service.
+Consoles only have 8 basic colours (16 with bold): programs like aperture adapt their palette there.
+Bigger text: setfont ter-v24n (media-fonts/terminus-font). Keyboard: loadkeys es.
+A console is the rescue tool when the desktop freezes: log in, check top and dmesg, restart the display manager.
+Scrolling back in the plain console is limited on recent kernels: use tmux or aperture's scrollback.

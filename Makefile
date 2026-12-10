@@ -89,10 +89,10 @@ $(LLAMA_BUILD)/src/libllama.a: $(LLAMA_DIR)/CMakeLists.txt
 	cmake -S $(LLAMA_DIR) -B $(LLAMA_BUILD) $(LLAMA_CMAKE)
 	cmake --build $(LLAMA_BUILD) --target llama -j
 
-src/chatglad.o: src/chatglad.c src/knowledge.h src/fetch.h src/reference.h src/filetools.h src/webtools.h src/attach.h $(LLAMA_BUILD)/src/libllama.a
+src/chatglad.o: src/chatglad.c src/knowledge.h src/fetch.h src/reference.h src/linuxdoc.h src/games.h src/filetools.h src/webtools.h src/attach.h $(LLAMA_BUILD)/src/libllama.a
 	$(CC) $(CFLAGS) -DCHATGLAD_MAX_RAM_MB=$(MAX_RAM) -I$(LLAMA_DIR)/include -I$(LLAMA_DIR)/ggml/include -c -o $@ $<
 
-src/reference.o: src/reference.c src/reference.h
+src/reference.o: src/reference.c src/reference.h src/linuxdoc.h
 	$(CC) $(CFLAGS) -c -o $@ $<
 
 src/filetools.o: src/filetools.c src/filetools.h
@@ -104,11 +104,21 @@ src/webtools.o: src/webtools.c src/webtools.h
 src/attach.o: src/attach.c src/attach.h
 	$(CC) $(CFLAGS) -c -o $@ $<
 
+# the Linux handbook, compiled in as one C string
+src/linuxdoc.inc: data/linux-handbook.txt
+	sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/^/"/' -e 's/$$/\\n"/' $< > $@
+
+src/linuxdoc.o: src/linuxdoc.c src/linuxdoc.h src/linuxdoc.inc
+	$(CC) $(CFLAGS) -c -o $@ $<
+
+src/games.o: src/games.c src/games.h
+	$(CC) $(CFLAGS) -c -o $@ $<
+
 CHAT_LIBS =
 ifeq ($(UNAME),Linux)
   CHAT_LIBS += -lutil
 endif
-CHAT_OBJ = src/chatglad.o src/reference.o src/filetools.o src/webtools.o src/attach.o src/fetch.o src/art.o
+CHAT_OBJ = src/chatglad.o src/reference.o src/linuxdoc.o src/games.o src/filetools.o src/webtools.o src/attach.o src/fetch.o src/art.o
 
 chatglad: $(CHAT_OBJ) $(LLAMA_BUILD)/src/libllama.a
 	$(CXX) -o $@ $(CHAT_OBJ) $(LLAMA_LIBS) -lm -lpthread $(CHAT_LIBS) $(LDFLAGS)
@@ -141,7 +151,7 @@ install-chat: chat install
 	if [ -f $(REFERENCE) ]; then install -Dm644 $(REFERENCE) $(DESTDIR)$(PREFIX)/share/aperture/reference.txt; fi
 
 clean:
-	rm -f aperture chatglad refbuild $(OBJ) src/chatglad.o src/reference.o src/filetools.o src/webtools.o src/attach.o
+	rm -f aperture chatglad refbuild $(OBJ) src/chatglad.o src/reference.o src/filetools.o src/webtools.o src/attach.o src/linuxdoc.o src/linuxdoc.inc src/games.o
 
 # removes the downloaded llama.cpp and model as well
 distclean: clean

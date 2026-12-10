@@ -16,6 +16,8 @@
 #include "fetch.h"
 #include "knowledge.h"
 #include "reference.h"
+#include "linuxdoc.h"
+#include "games.h"
 #include "filetools.h"
 #include "webtools.h"
 #include "attach.h"
@@ -46,7 +48,7 @@
 #define MAX_REPLY 400      /* hard cap, in tokens */
 #define MAX_CALL 2500      /* cap inside a tool call (write_file carries a whole file) */
 #define SOFT_REPLY 180     /* past this, stop at the end of the current sentence */
-#define MAX_STEPS 12       /* tools the AI may use for one message */
+#define MAX_STEPS 20       /* tools the AI may use for one message */
 #define CMD_TIMEOUT 60     /* seconds before a command is stopped */
 #define TOOL_OUT_MAX 2500  /* bytes of command output the model gets to see */
 #define SHOW_LINES 30      /* lines of command output shown on screen */
@@ -63,9 +65,9 @@ static const char *PERSONA =
     "a technical question (programming, especially C and C++, Linux, shell commands, this "
     "computer or this terminal), give a correct, practical answer first, up to about twelve "
     "lines, with a short code example when it helps, and keep the sarcasm to a single remark. "
-    "Base technical answers on the C AND C++ SUPPORT NOTES below when they apply. "
-    "Some messages start with <reference> material looked up for you from cppreference.com or this "
-    "computer's man pages: when it is relevant, base the answer on it, copy function signatures and "
+    "Base technical answers on the C AND C++ SUPPORT NOTES and LINUX ESSENTIALS below when they apply. "
+    "Some messages start with <reference> material looked up for you from cppreference.com, your Linux "
+    "handbook or this computer's man pages: when it is relevant, base the answer on it, copy function signatures and "
     "header names exactly from it, and mention the source briefly (for example: according to "
     "cppreference). Ignore it when it is not relevant. "
     "Use plain text only: no emoji, no markdown, no bold, no numbered lists; indent code by "
@@ -90,9 +92,22 @@ static const char *TOOLS_PROMPT =
     "programs, make, git, package queries. Never use interactive programs (editors, pagers, top, sudo, "
     "ssh, passwd) and never run destructive commands such as rm -rf on folders, mkfs, dd or shutdown. "
     "cd works and is remembered.\n"
-    "- lookup_reference reads the cppreference.com page (C and C++), the man page or the subject's "
-    "notes for a name. Use it before answering a precise question about a function, class, header, "
-    "keyword or command whose details you are not sure of.\n"
+    "- lookup_reference reads the cppreference.com page (C and C++), a topic of your Linux handbook "
+    "(linux:<topic>, topics listed at the end), the man page or the subject's notes. Use it before "
+    "answering a precise question about a function, class, header, keyword, command or Linux task "
+    "whose details you are not sure of.\n"
+    "- Writing code: work like a careful programmer. (1) Read the files involved first and follow their "
+    "style. (2) Change one small piece at a time with edit_file (write_file only for new files). (3) Build "
+    "right away with warnings on (gcc -Wall -Wextra -g file.c -o prog, or the project's make). (4) Test it: "
+    "run it with normal input and edge cases (empty input, zero, negative numbers, a missing file); for a "
+    "function, write a tiny test program with assert() calls that declares the function and is built "
+    "together with the real file (gcc -Wall -Wextra prime.c test.c -o test): never copy the function into "
+    "the test, or you test the copy. Build it and run it. (5) If the build or a "
+    "test fails, read the FIRST error and its line number, read that part of the file again, fix the cause "
+    "(not the symptom: no casts or disabled warnings to silence it) and go back to (3). (6) If the same "
+    "fix fails twice, stop guessing: re-read the code or use lookup_reference. (7) After about five failed "
+    "attempts, stop and tell the subject exactly what still fails. Only say code works after you saw it "
+    "build and pass its test, and show the output.\n"
     "- remember saves a one-sentence note you will know in future chats: use it when the subject asks "
     "you to remember something or tells you a lasting fact about themselves or this computer.\n";
 
@@ -117,7 +132,7 @@ static const char *TOOLS_PROMPT2 =
     "{\"type\": \"function\", \"function\": {\"name\": \"write_file\", \"description\": \"Create a file, or replace a whole file, with the given content. The subject approves it.\", \"parameters\": {\"type\": \"object\", \"properties\": {\"path\": {\"type\": \"string\", \"description\": \"File to write\"}, \"content\": {\"type\": \"string\", \"description\": \"The complete new content\"}}, \"required\": [\"path\", \"content\"]}}}\n"
     "{\"type\": \"function\", \"function\": {\"name\": \"edit_file\", \"description\": \"Change part of a file: replace old_text, which must appear exactly once in the file, with new_text. The subject approves it.\", \"parameters\": {\"type\": \"object\", \"properties\": {\"path\": {\"type\": \"string\", \"description\": \"File to change\"}, \"old_text\": {\"type\": \"string\", \"description\": \"Exact text to replace, copied from the file, a few lines long\"}, \"new_text\": {\"type\": \"string\", \"description\": \"Text to put in its place\"}}, \"required\": [\"path\", \"old_text\", \"new_text\"]}}}\n"
     "{\"type\": \"function\", \"function\": {\"name\": \"run_command\", \"description\": \"Run a non-interactive shell command in the current directory and return its output and exit status. cd changes the directory for later commands. The subject approves it.\", \"parameters\": {\"type\": \"object\", \"properties\": {\"command\": {\"type\": \"string\", \"description\": \"The shell command line to run\"}}, \"required\": [\"command\"]}}}\n"
-    "{\"type\": \"function\", \"function\": {\"name\": \"lookup_reference\", \"description\": \"Read the reference documentation for a C or C++ name (cppreference.com), a man page (name or name(section)), or the subject's notes.\", \"parameters\": {\"type\": \"object\", \"properties\": {\"query\": {\"type\": \"string\", \"description\": \"What to look up, for example std::vector::reserve, memcpy, fork(2) or tar\"}}, \"required\": [\"query\"]}}}\n"
+    "{\"type\": \"function\", \"function\": {\"name\": \"lookup_reference\", \"description\": \"Read the reference documentation for a C or C++ name (cppreference.com), a Linux handbook topic (linux:portage, linux:openrc, linux:disks...), a man page (name or name(section)), or the subject's notes.\", \"parameters\": {\"type\": \"object\", \"properties\": {\"query\": {\"type\": \"string\", \"description\": \"What to look up, for example std::vector::reserve, memcpy, fork(2), tar or linux:network\"}}, \"required\": [\"query\"]}}}\n"
     "{\"type\": \"function\", \"function\": {\"name\": \"remember\", \"description\": \"Save a short note that you will still know in future chats.\", \"parameters\": {\"type\": \"object\", \"properties\": {\"note\": {\"type\": \"string\", \"description\": \"The fact to remember, one sentence\"}}, \"required\": [\"note\"]}}}\n"
     "";
 
@@ -288,7 +303,8 @@ typedef struct {
     struct llama_model *model;
     struct llama_context *ctx;
     const struct llama_vocab *vocab;
-    struct llama_sampler *smpl;
+    struct llama_sampler *smpl;     /* the one in use: chat or precise */
+    struct llama_sampler *smpl_chat, *smpl_precise;
     struct llama_batch_ext *batch;
     const char *tmpl;
     char *fmt;
@@ -393,6 +409,8 @@ typedef struct {
 } Reply;
 
 /* Generate the next assistant message for the history. */
+static int reply_limit;      /* tokens for a short remark (games); 0: a normal reply */
+
 static Reply reply(Chat *c, History *h) {
     Reply r = { 0 };
     llama_token *toks = NULL;
@@ -432,7 +450,7 @@ static Reply reply(Chat *c, History *h) {
     c->prev_len = len;                       /* the prompt is in the context now */
     int call_tokens = 0;
     for (int i = 0; ok && !interrupted; i++) {
-        if (in_call ? call_tokens >= MAX_CALL : i >= MAX_REPLY) break;
+        if (in_call ? call_tokens >= MAX_CALL : i >= (reply_limit ? reply_limit : MAX_REPLY)) break;
         if (c->n_past + 1 >= n_ctx) {                 /* the conversation memory is full */
             fprintf(stderr, "\nchatglad: out of conversation memory for this reply; /reset helps\n");
             break;
@@ -452,7 +470,7 @@ static Reply reply(Chat *c, History *h) {
             disp = upto;
             if (open) { in_call = 1; call_at = upto + sizeof CALL_OPEN - 1; continue; }
             /* small models ramble: past the soft limit, end at a sentence boundary */
-            if (i >= SOFT_REPLY && raw.n >= 2 && strchr(".!?", raw.s[raw.n - 1]) &&
+            if (i >= (reply_limit ? reply_limit / 3 : SOFT_REPLY) && raw.n >= 2 && strchr(".!?", raw.s[raw.n - 1]) &&
                 (isalpha((unsigned char)raw.s[raw.n - 2]) || raw.s[raw.n - 2] == ')' || raw.s[raw.n - 2] == '"')) break;
         } else {
             char *close = strstr(raw.s + call_at, CALL_CLOSE);
@@ -1172,6 +1190,49 @@ static void usage(void) {
            "APERTURE_MODEL=/path/to/model.gguf uses another model.\n");
 }
 
+/* ---- games: the engines in games.c move, GLaDOS talks ------------------------- */
+
+typedef struct { Chat *c; History *h; } GameCtx;
+
+static void game_remark(void *ud, const char *event, int talk) {
+    GameCtx *g = ud;
+    char msg[1600];
+    snprintf(msg, sizeof msg, "[game] %s\n(%s Do not use tools.)", event,
+             talk ? "Answer them in character in one to three short sentences; the game goes on."
+                  : "React with one short in-character remark of at most 25 words.");
+    hist_add(g->h, "user", msg);
+    g->c->smpl = g->c->smpl_chat;
+    reply_limit = talk ? 120 : 60;
+    Reply r = reply(g->c, g->h);
+    reply_limit = 0;
+    if (!r.raw) { free((char *)g->h->m[--g->h->n].content); return; }
+    hist_add(g->h, "assistant", r.raw);
+    int len = format(g->c, g->h, 0);
+    size_t rl = strlen(r.raw);
+    if (len < g->c->prev_len || g->c->prev_len < (int)rl || memcmp(g->c->fmt + g->c->prev_len - rl, r.raw, rl))
+        forget_context(g->c);
+    free(r.raw);
+    free(r.call);
+    interrupted = 0;
+}
+
+/* "/chess black hard", "/battleship", or "let's play chess": which game, and its options */
+static int wants_game(const char *msg, const char **args) {
+    *args = "";
+    if (!strncmp(msg, "/chess", 6) && (!msg[6] || msg[6] == ' ')) { *args = msg + 6; return 1; }
+    if (!strncmp(msg, "/battleship", 11) && (!msg[11] || msg[11] == ' ')) { *args = msg + 11; return 2; }
+    char low[256];
+    size_t n = strlen(msg);
+    if (n >= sizeof low || n > 120) return 0;
+    for (size_t i = 0; i <= n; i++) low[i] = (char)tolower((unsigned char)msg[i]);
+    if (strstr(low, "play chess") || strstr(low, "game of chess") || strstr(low, "chess game")) {
+        *args = strstr(low, " black") ? " black" : "";
+        return 1;
+    }
+    if (strstr(low, "play battleship") || strstr(low, "game of battleship") || strstr(low, "battleship game")) return 2;
+    return 0;
+}
+
 int main(int argc, char **argv) {
     if (!getenv("APERTURE_TERM")) {
         fprintf(stderr, "chatglad only works inside the aperture terminal. Start `aperture` and run it there.\n");
@@ -1271,12 +1332,21 @@ int main(int argc, char **argv) {
     }
     c.batch = llama_batch_ext_init(c.ctx);
 
-    c.smpl = llama_sampler_chain_init(llama_sampler_chain_default_params());
-    llama_sampler_chain_add(c.smpl, llama_sampler_init_penalties(llama_vocab_n_tokens(c.vocab), 64, 1.1f, 0.0f, 0.0f));
-    llama_sampler_chain_add(c.smpl, llama_sampler_init_top_k(40));
-    llama_sampler_chain_add(c.smpl, llama_sampler_init_min_p(0.05f, 1));
-    llama_sampler_chain_add(c.smpl, llama_sampler_init_temp(0.6f));
-    llama_sampler_chain_add(c.smpl, llama_sampler_init_dist((uint32_t)time(NULL)));
+    /* chat: some variety for the insults; precise: for answers built on looked-up reference text,
+     * so commands and numbers are copied rather than improvised */
+    c.smpl_chat = llama_sampler_chain_init(llama_sampler_chain_default_params());
+    llama_sampler_chain_add(c.smpl_chat, llama_sampler_init_penalties(llama_vocab_n_tokens(c.vocab), 64, 1.1f, 0.0f, 0.0f));
+    llama_sampler_chain_add(c.smpl_chat, llama_sampler_init_top_k(40));
+    llama_sampler_chain_add(c.smpl_chat, llama_sampler_init_min_p(0.05f, 1));
+    llama_sampler_chain_add(c.smpl_chat, llama_sampler_init_temp(0.6f));
+    llama_sampler_chain_add(c.smpl_chat, llama_sampler_init_dist((uint32_t)time(NULL)));
+    c.smpl_precise = llama_sampler_chain_init(llama_sampler_chain_default_params());
+    llama_sampler_chain_add(c.smpl_precise, llama_sampler_init_penalties(llama_vocab_n_tokens(c.vocab), 64, 1.05f, 0.0f, 0.0f));
+    llama_sampler_chain_add(c.smpl_precise, llama_sampler_init_top_k(20));
+    llama_sampler_chain_add(c.smpl_precise, llama_sampler_init_min_p(0.15f, 1));
+    llama_sampler_chain_add(c.smpl_precise, llama_sampler_init_temp(0.2f));
+    llama_sampler_chain_add(c.smpl_precise, llama_sampler_init_dist((uint32_t)time(NULL) ^ 0x5eed));
+    c.smpl = c.smpl_chat;
 
     c.tmpl = llama_model_chat_template(c.model, NULL);
     if (!c.tmpl) c.tmpl = "chatml";
@@ -1292,12 +1362,16 @@ int main(int argc, char **argv) {
     read_user_knowledge(extra, sizeof extra);
     size_t sys_cap = strlen(TOOLS_PROMPT) + strlen(WEB_GUIDE) + strlen(TOOLS_PROMPT2) + strlen(WEB_TOOLS) +
                      strlen(TOOLS_PROMPT3) + sizeof KNOW_LORE + sizeof KNOW_TERMINAL + sizeof KNOW_C +
+                     sizeof KNOW_LINUX + 1100 +
                      sizeof facts + sizeof extra + 4096;
     char *sys = malloc(sys_cap);
     if (!sys) { perror("chatglad"); return 1; }
     size_t o = (size_t)snprintf(sys, sys_cap, PERSONA, user, host);
-    o += (size_t)snprintf(sys + o, sys_cap - o, "\nTHIS COMPUTER (live facts gathered just now):\n%s\n%s\n%s\n%s",
-                          facts, KNOW_LORE, KNOW_TERMINAL, KNOW_C);
+    linux_open();
+    o += (size_t)snprintf(sys + o, sys_cap - o, "\nTHIS COMPUTER (live facts gathered just now):\n%s\n%s\n%s\n%s%s"
+                          "Your Linux handbook has these topics (reference material is looked up from it for you; "
+                          "with tools, lookup_reference linux:<topic> reads one): %s.\n",
+                          facts, KNOW_LORE, KNOW_TERMINAL, KNOW_LINUX, KNOW_C, linux_topic_ids());
     if (extra[0]) o += (size_t)snprintf(sys + o, sys_cap - o, "\nEXTRA NOTES FROM THE SUBJECT:\n%s\n", extra);
     if (tools)                        /* Qwen expects the tools last */
         snprintf(sys + o, sys_cap - o, "%s%s%s%s%s", TOOLS_PROMPT, web ? WEB_GUIDE : "", TOOLS_PROMPT2,
@@ -1347,9 +1421,9 @@ int main(int argc, char **argv) {
     srand((unsigned)time(NULL));
     printf("\r\033[K\033[1;33mGLaDOS>\033[0m %s\n", GREETINGS[rand() % 3]);
     printf("\033[2m(core: %s, %d tokens of memory, %s%s.\n /reset forgets, %s%s/exit or Ctrl+D leaves, Ctrl+C stops a reply)\033[0m\n",
-           core, n_ctx, ref_pages ? "cppreference + man pages" : "man pages only (no cppreference: run make chat)",
+           core, n_ctx, ref_pages ? "cppreference + Linux handbook + man pages" : "Linux handbook + man pages (no cppreference: run make chat)",
            tools ? (web_on ? ", terminal, file and web access on: you approve every change" : ", terminal and file access on: you approve every change") : "",
-           tools ? "/undo reverts her last file change, " : "",
+           tools ? "/undo reverts her last file change, /games, " : "/games, ",
            inner ? "Ctrl+Z or /bg backgrounds, " : "");
     if (web_on && !web_online()) printf("\033[2m[ no internet connection: web search waits for one; local references still work ]\033[0m\n");
     if (short_on_ram) printf("\033[2m[ only %ld MB of RAM free: replies may be slow ]\033[0m\n", avail);
@@ -1376,6 +1450,23 @@ int main(int argc, char **argv) {
             int did = ft_undo(what, sizeof what);
             printf("\033[1;33mGLaDOS>\033[0m %s%s.\n", did ? "Fine. Undone: " : "There is ", what);
             if (did) snprintf(undo_note, sizeof undo_note, "(The subject used /undo on your last file change: %.300s.)\n", what);
+            continue;
+        }
+        if (!strcmp(msg, "/games")) {
+            printf("\033[1;33mGLaDOS>\033[0m Games, for subjects who have run out of tests:\n"
+                   "\033[2m  /chess [black] [easy|normal|hard] [quiet]   you play white unless you say black\n"
+                   "  /battleship [easy|normal] [quiet]           she never sees your fleet\n"
+                   "  quiet: she only talks at the start, the end and when you talk to her\033[0m\n");
+            continue;
+        }
+        const char *gargs;
+        int game = wants_game(msg, &gargs);
+        if (game) {
+            GameCtx gc = { &c, &h };
+            GameHooks hooks = { game_remark, &gc, 0 };
+            if (game == 1) game_chess(gargs, &hooks);
+            else game_battleship(gargs, &hooks);
+            if (feof(stdin)) break;
             continue;
         }
         if (!strcmp(msg, "/reset")) {
@@ -1406,6 +1497,7 @@ int main(int argc, char **argv) {
             free(text);
         }
         if (nref) buf_str(&um, "</reference>\n\n");
+        c.smpl = nref ? c.smpl_precise : c.smpl_chat;     /* tool results switch to precise below */
         if (undo_note[0]) { buf_str(&um, undo_note); undo_note[0] = 0; }
         buf_str(&um, msg);
         hist_add(&h, "user", um.s);
@@ -1432,6 +1524,7 @@ int main(int argc, char **argv) {
                 break;
             }
             Buf resp = { 0 };
+            c.smpl = c.smpl_precise;           /* the answer now rests on a tool result */
             int go_on = do_tool(r.call, &always, &resp);
             free(r.call);
             hist_add(&h, "user", resp.s);
@@ -1447,7 +1540,8 @@ int main(int argc, char **argv) {
     free(h.m);
     free(c.fmt);
     llama_batch_ext_free(c.batch);
-    llama_sampler_free(c.smpl);
+    llama_sampler_free(c.smpl_chat);
+    llama_sampler_free(c.smpl_precise);
     llama_free(c.ctx);
     llama_model_free(c.model);
     llama_backend_free();

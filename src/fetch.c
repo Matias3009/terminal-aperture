@@ -17,6 +17,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <sys/utsname.h>
 #include <time.h>
@@ -360,6 +361,21 @@ void fetch_facts(char *out, size_t cap) {
             o += (size_t)snprintf(out + o, cap - o, "%s: %s\n", lines[i].label, v);
         }
     }
+    /* how services and packages are handled here */
+    struct stat st;
+    const char *init = "unknown";
+    if (stat("/run/systemd/system", &st) == 0) init = "systemd (systemctl, journalctl)";
+    else if (stat("/run/openrc", &st) == 0 || stat("/sbin/openrc-run", &st) == 0) init = "OpenRC (rc-service, rc-update)";
+    else if (stat("/run/runit", &st) == 0 || stat("/etc/runit", &st) == 0) init = "runit (sv)";
+    else if (stat("/etc/s6", &st) == 0) init = "s6";
+    static const struct { const char *path, *name; } PM[] = {
+        { "/usr/bin/emerge", "Portage (emerge)" }, { "/usr/bin/pacman", "pacman" }, { "/usr/bin/apt", "apt" },
+        { "/usr/bin/dnf", "dnf" }, { "/usr/bin/zypper", "zypper" }, { "/sbin/apk", "apk" },
+        { "/usr/bin/xbps-install", "xbps" }, { "/usr/bin/nix-env", "nix" },
+    };
+    const char *pm = "unknown";
+    for (size_t i = 0; i < sizeof PM / sizeof *PM; i++) if (stat(PM[i].path, &st) == 0) { pm = PM[i].name; break; }
+    if (o < cap) snprintf(out + o, cap - o, "Init system: %s\nPackage manager: %s\n", init, pm);
 }
 
 int fetch_main(int argc, char **argv) {

@@ -130,7 +130,7 @@ reads the result and carries on until she can answer.
 | `write_file` | creates a file, or replaces a whole file | yes, with a preview |
 | `edit_file` | replaces one exact piece of a file | yes, with a diff |
 | `run_command` | runs a shell command | yes |
-| `lookup_reference` | reads cppreference, a man page or your notes | no |
+| `lookup_reference` | reads cppreference, a Linux handbook topic, a man page or your notes | no |
 | `remember` | saves a note to `~/.config/aperture/knowledge.txt` for future chats | no (shown) |
 | `web_search` | searches the web through [FrogFind](https://frogfind.com) | yes |
 | `read_webpage` | reads a search result or any address as text | yes |
@@ -147,8 +147,17 @@ reads the result and carries on until she can answer.
 - Commands run without a keyboard (`sudo`, editors and pagers can't prompt), are stopped after
   60 seconds, and run in the chat's own folder: `cd` is remembered between commands.
 - She sees at most about 2.5 KB of each command's output and 5 KB of a file per read, and uses
-  at most 12 tools per question.
+  at most 20 tools per question.
 - `chatglad --no-tools` turns all of this off; `chatglad --tools` turns it on for the small model.
+
+**Writing code.** When she writes or fixes code with the tools, she follows a fixed routine:
+she reads the files first, makes one small edit, builds with warnings on, then tests the
+result with normal and edge-case input, or a tiny `assert()` program for a function. If
+something fails, she reads the first error, fixes its cause and builds again. If the same fix
+fails twice, she looks the function up instead of guessing again. After about five failed
+attempts she stops and tells you what still fails. She only says code works after she has
+seen it build and pass. Without tools, she gives you the complete code, a test and the
+command to build and run it, and asks for the first error if it fails.
 
 **The web.** When she doesn't know how to do something, she checks the local references
 first, then asks to search the web. Searching uses FrogFind, which serves plain light
@@ -172,18 +181,52 @@ apply when a new chat starts. `chatglad --foreground` runs it the old way.
 
 Read what you approve: a small model can be confidently wrong.
 
+**Games.** Type `/chess` or `/battleship` (or just "let's play chess"); `/games` lists them.
+
+```
+/chess [black] [easy|normal|hard] [quiet]    you play white unless you say black
+/battleship [easy|normal] [quiet]
+```
+
+A small engine built into chatglad (`src/games.c`) chooses her moves, because language
+models this size cannot play legal chess. She comments on the game as it goes: at the start,
+after captures, checks, hits and sinkings, now and then otherwise, and at the end. Anything
+you type that isn't a move is said to her, and she answers between moves. `quiet` keeps her
+to the start, the end and your messages. After the game she remembers it in the chat.
+
+- Chess: type moves as `e4`, `Nf3`, `exd5`, `O-O`, `e8=Q` or `e2e4`; `moves`, `hint`, `undo`,
+  `board`, `resign`. Full rules: castling, en passant, promotion, checkmate, stalemate,
+  threefold repetition, the fifty-move rule. Easy looks one move ahead, normal three, hard five.
+- Battleship: a 10x10 board with five ships each. Fire with `B7` or `j10`. Your fleet is placed at
+  random (shuffle it until you like it). Her side never sees it: her shots come from an engine
+  that only learns hit, miss or which ship sank, and what she is told about the game never
+  includes where your ships are. On normal she plays a probability search, and sinks a random
+  fleet in about 45 shots on average.
+
 **References.** When you mention a C or C++ name (`memcpy`, `std::vector::reserve`,
-`unique_ptr`, `fork()`...), chatglad looks it up before answering and tells you which page it read:
+`unique_ptr`, `fork()`...) or a Linux task (`emerge`, `rc-update`, `chmod 640`, `fstab`, "how do I
+set up a swap file"), chatglad looks it up before answering and tells you which page it read:
 
 ```
   ▸ consulted cppreference: std::vector<T,Allocator>::reserve
+  ▸ consulted Linux handbook: OpenRC services (Gentoo's default init)
 ```
 
-The big model can also look things up by itself. The sources, in order:
+Both models get these automatic lookups. The big model can also look things up by itself. The sources, in order:
 
 - your own notes: `~/.config/aperture/docs/<name>.txt` (or any extension) answers lookups for `<name>`,
 - cppreference, the C and C++ reference, converted to a 17 MB text file at build time by `src/refbuild.c`,
+- the built-in Linux handbook (`data/linux-handbook.txt`, compiled into chatglad, so it works with
+  `DOCS=0` too): 27 topics with the exact commands for the directory layout, permissions, users and
+  sudo, processes and signals, systemd, OpenRC, Portage and USE flags, fixing emerge failures,
+  apt/dnf/pacman equivalents, the kernel and modules, GRUB and initramfs, disks and fstab, swap
+  and zram, networking, firewalls, SSH, logs, the shell, grep/find/sed/awk, archives, cron,
+  performance problems, hardware and drivers, locale and time, building from source, X11/Wayland and TTYs,
 - the man pages installed on your computer (`fork(2)`, `tar`, `pthread_create`...).
+
+Add or replace handbook topics in `~/.config/aperture/linux-handbook.txt`, using the same format
+as `data/linux-handbook.txt` (`@@ id | title`, a `keys:` line, a `weak:` line, then the text).
+A topic with the same id as a built-in one replaces it.
 
 `make chat DOCS=0` skips the cppreference download. cppreference content is licensed
 CC-BY-SA 3.0 and GFDL; it is downloaded when you build and is not part of this repository.
@@ -192,14 +235,40 @@ CC-BY-SA 3.0 and GFDL; it is downloaded when you build and is not part of this r
 wakes up (the few seconds of "waking up the central core"):
 
 - the Portal games: Aperture Science, GLaDOS, Chell, Wheatley, Cave Johnson, Caroline and the testing elements (`src/knowledge.h`),
-- this computer: live OS, kernel, CPU, memory, disk, uptime and package facts, gathered at start-up,
+- this computer: live OS, kernel, CPU, memory, disk, uptime and package facts, the init system
+  (OpenRC, systemd...) and the package manager, gathered at start-up,
 - this terminal's keys and commands,
 - a C/C++ support sheet: common crashes, linker and compiler errors, sanitizers, gdb, memory rules, modern C++ habits,
+- a Linux essentials sheet (Portage, OpenRC and systemd, permissions, processes, disks, boot, network), with the handbook above for the details,
 - anything you write in `~/.config/aperture/knowledge.txt`.
 
 These are small models: expect a sarcastic helper that is right about the basics, not an
 expert. The 1.5B model in particular mixes up lore and writes C++ with bugs, so check any
 code it gives you.
+
+**How good is she?** The same nine questions (memcpy, sizeof on an array parameter, vector
+reserve vs resize, the Gentoo full update, enabling sshd with OpenRC, chmod 640, the process on
+port 8080, an fstab line, Caroline), asked in fresh chats without tools on a 4-core CPU, before
+and after the Linux handbook and the precise sampling used with reference text. One run per
+question, so expect some variation:
+
+| | 1.5B (`make chat`) | 4B (`make chat BIG=1`) | Claude Code (cloud) |
+|---|---|---|---|
+| Correct before | 2 of 9 (3 partly) | 5 of 9 (3 partly) | 9 of 9 |
+| Correct now | 7 of 9 (1 partly) | 9 of 9 | 9 of 9 |
+| Typical mistakes | misreads what it looked up, invents details | small extras, rarely wrong commands | rare; reads and checks first |
+| Using tools | unreliable, off by default | works for short tasks (a few files, build, test) | long multi-step work across a whole project |
+| Memory for the conversation | 8K tokens | 8K tokens | far larger |
+| Runs on | your CPU, about 2 GB of RAM | your CPU, about 3.5 GB of RAM | Anthropic's servers |
+| Internet, account, cost | none | none | needed; paid |
+| Privacy | nothing leaves your computer | nothing leaves your computer | your code is sent to the service |
+| Speed | quick replies | slower; the first start reads its notes for a minute or more | fast, but needs the network |
+| Character | GLaDOS, weak in small talk | GLaDOS | not GLaDOS |
+
+The 4B model with the handbook is a dependable helper for everyday Linux, C and C++ questions
+and small code tasks on your own machine. For big changes across a project, hard bugs or
+anything you can't check yourself, a large cloud model such as Claude Code is in a different
+league. Check what the local models tell you.
 
 **Other models.** Pass a different GGUF file and its hash to make, for example:
 
@@ -244,6 +313,8 @@ src/fetch.c   the built-in fetch (aperture --fetch)
 src/chatglad.c  the optional local AI chat (make chat)
 src/knowledge.h what chatglad is told before every conversation
 src/reference.c cppreference, man page and notes lookups for chatglad
+src/linuxdoc.c  the built-in Linux handbook (topics in data/linux-handbook.txt)
+src/games.c     chess and battleship engines for playing against chatglad
 src/refbuild.c  converts the offline cppreference HTML to text (make chat)
 src/filetools.c the file tools chatglad's AI uses (read, list, search, write, edit, undo)
 src/webtools.c  web search (FrogFind) and page reading through links, with offline detection

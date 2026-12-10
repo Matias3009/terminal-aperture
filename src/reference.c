@@ -1,6 +1,7 @@
 /* reference.c - documentation lookups for chatglad (see reference.h). */
 #define _POSIX_C_SOURCE 200809L
 #include "reference.h"
+#include "linuxdoc.h"
 
 #include <ctype.h>
 #include <dirent.h>
@@ -360,6 +361,8 @@ char *ref_lookup(const char *query, int lang, size_t max, char *label, size_t la
 
     char *r = user_doc(q, max, label, label_cap);
     if (r) return r;
+    if (!strncasecmp(query, "linux:", 6) || !strncasecmp(query, "linux ", 6))
+        if ((r = linux_lookup(query, 0, max, label, label_cap))) return r;
 
     int others[4] = { -1, -1, -1, -1 }, score = 0;
     int page = (!section[0] && npages) ? best_page(q, lang, &score, others, 4) : -1;
@@ -375,6 +378,7 @@ char *ref_lookup(const char *query, int lang, size_t max, char *label, size_t la
         if (page2 >= 0 && score2 >= 60) return cppref(page2, others2, max, label, label_cap);
     }
     if (page >= 0 && score >= 60) return cppref(page, others, max, label, label_cap);
+    if (!section[0] && (r = linux_lookup(query, 1, max, label, label_cap))) return r;   /* emerge, chmod 640 */
 
     char name[160];
     snprintf(name, sizeof name, "%s", q);
@@ -389,6 +393,7 @@ char *ref_lookup(const char *query, int lang, size_t max, char *label, size_t la
         }
         if (r) return r;
     }
+    if (!section[0] && (r = linux_lookup(query, 0, max, label, label_cap))) return r;   /* "disk space" */
     if (page >= 0 && score >= 20) {
         others[0] = others[1] = others[2] = others[3] = -1;
         return cppref(page, others, max, label, label_cap);
@@ -446,7 +451,7 @@ static int code_context(const char *msg) {
     return 0;
 }
 
-int ref_auto_queries(const char *msg, char out[][96], int max, int *lang) {
+static int code_queries(const char *msg, char out[][96], int max, int *lang) {
     int n = 0;
     *lang = 0;
     int code = code_context(msg);
@@ -478,11 +483,40 @@ int ref_auto_queries(const char *msg, char out[][96], int max, int *lang) {
             else if ((code || *lang) && title_name(q, 0)) take = 1;    /* C++ names, in code questions */
         }
         if (!take) continue;
+        if (is_std && !is_call && npages) {        /* "std::vector reserve" means std::vector::reserve */
+            const char *nx = p;
+            while (*nx == ' ') nx++;
+            size_t nl = 0;
+            while (isalnum((unsigned char)nx[nl]) || nx[nl] == '_') nl++;
+            if (nl >= 3 && len + 2 + nl < sizeof word) {
+                char longer[96], lq[160];
+                snprintf(longer, sizeof longer, "%.60s::%.*s", word, (int)(nl > 30 ? 30 : nl), nx);
+                norm(longer, strlen(longer), lq, sizeof lq);
+                int sc = 0, oth[1] = { -1 };
+                if (best_page(lq, 'p', &sc, oth, 0) >= 0 && sc >= 80) snprintf(word, sizeof word, "%s", longer);
+            }
+        }
         if (is_call && !is_std && common_word(q) && !*lang) continue;   /* print( in Python is not std::print */
         int dup = 0;
         for (int i = 0; i < n; i++) if (!strcmp(out[i], word)) dup = 1;
         if (dup) continue;
         snprintf(out[n++], 96, "%s", word);
+    }
+    return n;
+}
+
+int ref_auto_queries(const char *msg, char out[][96], int max, int *lang) {
+    char code[8][96], lin[8][96];
+    if (max > 8) max = 8;
+    int nc = code_queries(msg, code, max, lang);
+    int nl = linux_auto_queries(msg, lin, max);
+    /* code questions read the C/C++ pages first, everything else the handbook */
+    int code_first = code_context(msg) || *lang;
+    int n = 0, ic = 0, il = 0, turn = code_first;
+    while (n < max && (ic < nc || il < nl)) {        /* alternate, preferred list first */
+        if ((turn && ic < nc) || il >= nl) snprintf(out[n++], 96, "%s", code[ic++]);
+        else snprintf(out[n++], 96, "%s", lin[il++]);
+        turn = !turn;
     }
     return n;
 }

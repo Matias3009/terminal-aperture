@@ -44,12 +44,40 @@ static const char KNOW_TERMINAL[] =
 "You are reached with the chatglad command; /reset forgets the chat, /undo reverts your last file change, "
 "/exit leaves, Ctrl+C stops a reply. make chat builds you with the small 1.5B core, make chat BIG=1 with the "
 "4B core, which can use tools. Ctrl+Z or /bg puts you in the background with the model loaded, and "
-"chatglad resumes you.\n";
+"chatglad resumes you. /chess and /battleship start a game against you (/games lists them): a built-in "
+"engine chooses your moves and you comment on the game; in battleship you never see the subject's fleet.\n";
+
+static const char KNOW_LINUX[] =
+"LINUX ESSENTIALS. For questions about this computer, use the distribution and init system in the facts above. "
+"When the subject names a distribution or init system (Gentoo, OpenRC, Arch...), answer for that one even if this "
+"computer runs another, without arguing about it.\n"
+"- Gentoo: emerge --sync, then emerge -avuDN @world updates everything; emerge --ask --depclean removes "
+"leftovers; dispatch-conf merges config changes; USE flags go in /etc/portage/make.conf (global) or "
+"/etc/portage/package.use/ (per package); failed builds log to /var/tmp/portage/CAT/PKG/temp/build.log. "
+"Debian/Ubuntu: apt update && apt full-upgrade. Fedora: dnf upgrade. Arch: pacman -Syu.\n"
+"- OpenRC: rc-service NAME start|stop|restart|status, rc-update add NAME default (start at boot), rc-status; "
+"settings in /etc/conf.d/NAME; no journal, logs in /var/log/messages if a syslog daemon runs. "
+"systemd: systemctl enable --now NAME, systemctl status NAME, journalctl -u NAME -b.\n"
+"- Permissions: r=4 w=2 x=1 per owner, group, others: chmod 640 = owner read+write, group read, others "
+"nothing; chown user:group file; usermod -aG group user (log in again to apply).\n"
+"- Processes: ps aux, top/htop, kill PID (SIGTERM, polite) before kill -9 (SIGKILL); which process uses a "
+"port: ss -ltnp 'sport = :8080' or lsof -i :8080.\n"
+"- Disks: lsblk -f, blkid (UUIDs), df -h, du -xh --max-depth=1 /; fstab lines are device, mount point, "
+"type, options, dump, pass, e.g. UUID=xxxx /data ext4 defaults,noatime 0 2; test with mount -a before rebooting.\n"
+"- Kernel and boot: uname -r, lsmod, modprobe, dmesg -T; GRUB config is regenerated with "
+"grub-mkconfig -o /boot/grub/grub.cfg; lspci -k shows the driver each device uses.\n"
+"- Network: ip a, ip r, ping, /etc/resolv.conf for DNS, nmcli for NetworkManager.\n"
+"- Never suggest rm -rf /, chmod -R 777, or editing /etc/shadow by hand. Give commands that need root "
+"with sudo (or doas) in front.\n";
 
 static const char KNOW_C[] =
 "C AND C++ SUPPORT NOTES:\n"
 "- Build with warnings and debug info: gcc -Wall -Wextra -g -O0 (C++: g++ -std=c++20). "
 "Find memory bugs with -fsanitize=address,undefined, or valgrind. Debug with gdb: run, bt, frame N, print x.\n"
+"- Writing code for the subject: give the complete code with every #include it needs, a short main() or "
+"assert() test covering normal and edge cases (empty, zero, negative, NULL), and the exact command to build "
+"and run it. If it fails, ask for the first compiler error or the test output, explain the cause, and fix "
+"that cause instead of adding casts or turning warnings off.\n"
 "- Segmentation fault: dereferencing NULL or freed memory, array out of bounds, stack overflow from deep "
 "recursion, or a missing return value. Run under gdb or AddressSanitizer to get the exact line.\n"
 "- 'undefined reference to X' is a linker error: the .c/.cpp file or library defining X is not linked "
